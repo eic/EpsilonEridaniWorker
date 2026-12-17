@@ -525,6 +525,18 @@ class GitHub:
             raise GitHubError(f"gh issue list failed: {p.stderr.strip()}")
         return json.loads(p.stdout or "[]")
 
+    def issue_search(
+        self, repo: str, query: str, fields: list[str], *, state: str = "all", limit: int = 200
+    ) -> list[dict]:
+        """Issues in `repo` matching a GitHub search `query` (e.g. `in:title "Semantics:"`). Search is
+        fuzzy, so callers filter the result themselves; this only narrows what is fetched. Raises
+        GitHubError on failure."""
+        args = ["issue", "list", "--repo", repo, "--state", state, "--limit", str(limit), "--search", query]
+        p = self._gh(args + ["--json", ",".join(fields)])
+        if p.returncode != 0:
+            raise GitHubError(f"gh issue list --search failed: {p.stderr.strip()}")
+        return json.loads(p.stdout or "[]")
+
     def pr_view(self, pr: int, fields: list[str]) -> dict | None:
         p = self._gh(["pr", "view", str(pr), "--repo", self.repo, "--json", ",".join(fields)])
         if p.returncode != 0:

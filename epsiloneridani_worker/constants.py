@@ -285,7 +285,15 @@ CLAUDE_CMD = os.environ.get("EPSILONERIDANI_CLAUDE_CMD", "claude")
 
 # Task taxonomy. Every task drives a model; merge/abandon/dedup housekeeping lives in the repo's CI now.
 # `progress` writes the per-roadmap STATUS.md / PROGRESS.md reports in EpsilonEridaniRoadmap.
-ALLOWED_TASKS = ["rebase", "review", "fix-ci", "fix", "bump", "progress", "roadmap", "lint-repair"]
+# `redteam` audits one merged module for statements Lean proves and physics rejects, and files what it
+# finds as issues. New names are appended, never inserted: the position is the dashboard's digit key.
+ALLOWED_TASKS = ["rebase", "review", "fix-ci", "fix", "bump", "progress", "roadmap", "lint-repair", "redteam"]
+
+# Tasks that run only when `--only` NAMES them. An unrestricted round, and the complement `--skip`
+# builds, both leave them out. `redteam` is here because it writes to the shared issue tracker of a
+# project whose humans have to triage what it files: an operator opts a worker into that deliberately,
+# and upgrading the worker must not start it on every loop already running.
+OPT_IN_TASKS = ("redteam",)
 
 WORK_TASKS = list(ALLOWED_TASKS)
 
@@ -317,6 +325,19 @@ SANDBOX_DEFAULT = {t: True for t in WORK_TASKS}
 # than a working tree to roam. Its remaining exposure — merged PR descriptions reaching the model — is
 # bounded by the merge gate, which only ever admits two markdown files in one directory.
 SANDBOX_DEFAULT["progress"] = False
+
+
+# --- redteam ---------------------------------------------------------------------------------------
+# Audits one worker starts per UTC day. Low on purpose: every finding costs a human a triage, and the
+# stage has no queue to drain, so without a cap a `--loop --only redteam` worker would never idle.
+REDTEAM_DAILY_CAP = int(os.environ.get("EPSILONERIDANI_REDTEAM_DAILY_CAP", "4"))
+# Open findings one module may carry at one commit, fleet-wide; gh-safe-issue-create enforces it.
+REDTEAM_MAX_ISSUES = int(os.environ.get("EPSILONERIDANI_REDTEAM_MAX_ISSUES", "3"))
+# A module name pins the audit to it; a dotted prefix confines the rotation to that subtree. A name
+# that is both is the module; a trailing dot asks for the subtree.
+REDTEAM_MODULE_ENV = "EPSILONERIDANI_REDTEAM_MODULE"
+# How many claimed-elsewhere modules a round steps past before giving up.
+REDTEAM_CLAIM_TRIES = 5
 
 
 AGENTS = ["auto", "codex", "claude", "kiro", "deepseek", "minimax", "gemini", "local"]

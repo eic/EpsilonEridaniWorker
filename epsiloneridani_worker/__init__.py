@@ -6,6 +6,7 @@ the driver loop); `epsiloneridani status` prints the read-only survey.
 The worker acts on eic/EpsilonEridani as the authenticated `gh` account, and treats that
 account's own PRs as the ones it tends. Each round does exactly ONE unit of work, chosen in
 priority order: rebase -> bump -> lint-repair -> progress -> fix-ci -> fix -> review -> roadmap.
+`redteam` (a semantic audit of merged code) is outside that order: it runs only when `--only` names it.
 
 This package was split from a single-file script for navigability. The split is behaviour-
 preserving. For both the test harness (which reaches `epsiloneridani_worker.<NAME>`) and the historical
@@ -33,6 +34,7 @@ from . import (
     oauth,  # noqa: F401 — a submodule attribute, deliberately not flattened below
     paths,
     quota,
+    redteam,  # noqa: F401 — a submodule attribute, deliberately not flattened below
     review_state,
     round,
     runtime_status,
@@ -48,6 +50,7 @@ from . import (
 # dependency order, so the entire former single-module surface is reachable as epsiloneridani_worker.<NAME>.
 # `oauth` is deliberately absent: it is a self-contained credential-rotation module whose names
 # (Provider, provider, expires_at) would collide with the pacer's. Reach it as epsiloneridani_worker.oauth.
+# `redteam` is absent for the same reason (scope, findings, Ledger): epsiloneridani_worker.redteam.
 _MODULES = (
     paths,
     constants,

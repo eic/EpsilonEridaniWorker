@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
 
+from . import redteam
 from .config import Config, log, roadmap_only, roadmap_skip
 from .constants import (
     AUTO_STAGES,
@@ -37,6 +38,7 @@ from .constants import (
     MAX_REVIEW_ERRORS,
     PROGRESS_ATTEMPT_GAP,
     PROGRESS_TTL,
+    REDTEAM_DAILY_CAP,
     REVIEW_AFFINITY_GRACE_S,
     REVIEW_AGE_CAP_S,
     REVIEW_AGE_SCALE_S,
@@ -205,6 +207,9 @@ class Survey:
     bump: WorkKind = field(default_factory=lambda: WorkKind("bump"))  # broken bump-mathlib PRs
     lint_repair: WorkKind = field(default_factory=lambda: WorkKind("lint-repair"))  # full-lint repair PRs
     progress: WorkKind = field(default_factory=lambda: WorkKind("progress"))  # a roadmap report is due
+    # A semantic audit of one merged module. Opt-in (OPT_IN_TASKS) and outside AUTO_STAGES, so it never
+    # becomes `next_auto_stage`; like progress it is not about a PR and carries one pr=0 candidate.
+    redteam: WorkKind = field(default_factory=lambda: WorkKind("redteam"))
     roadmap_only: str = ""
     roadmap_skip: list[str] = field(default_factory=list)
     # This is deliberately scoped by roadmap_only/roadmap_skip: authoring backpressure in a focused
@@ -255,6 +260,7 @@ class Survey:
             "bump": self.bump,
             "lint-repair": self.lint_repair,
             "progress": self.progress,
+            "redteam": self.redteam,
         }[name]
 
     def rescope_roadmap(self) -> None:
@@ -825,6 +831,16 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
         due, reason = progress_due(cfg, counters)
         c = Candidate(0, "", reason or "progress report")
         (sv.progress.actionable if due else sv.progress.suppressed).append(c)
+
+    # 7) redteam: one audit of merged code, capped per UTC day by this worker's own ledger. A local
+    #    file read, so it is done on the shallow survey too. A caller that surveys without a state
+    #    directory (nothing before this step reads one on a shallow survey) gets no row rather than an
+    #    error: the row reports a ledger, and there is none to report.
+    state = getattr(cfg, "state", None)
+    if state is not None:
+        ok, note, used = redteam.survey_note(redteam.Ledger(redteam.ledger_path(state)))
+        c = Candidate(0, "", note, attempts=used, budget=REDTEAM_DAILY_CAP)
+        (sv.redteam.actionable if ok else sv.redteam.suppressed).append(c)
 
     sv.next_auto_stage = _next_auto_stage(sv)
     return sv

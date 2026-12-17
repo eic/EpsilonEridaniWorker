@@ -236,6 +236,9 @@ Flags win over these. Most are tuning knobs with sane defaults.
 | `EPSILONERIDANI_ROADMAP_EXTRA_IDENTITIES` | _(unset)_ | Comma-separated extra GitHub logins whose claimed intentions count as the worker's own. |
 | `EPSILONERIDANI_RESPECT_CLAIMS` | `true` | Whether roadmap workers avoid others' claimed intentions; `false` is the same as `--ignore-claims`. |
 | `EPSILONERIDANI_PR` | _(unset)_ | Comma-separated pull request numbers for `--pr`. |
+| `EPSILONERIDANI_REDTEAM_MODULE` | _(unset)_ | What `--only redteam` audits: a module name pins it, a dotted prefix (`EpsilonEridani.QFT.Jets`) confines the rotation to that subtree. A name that is both means the module; a trailing dot (`EpsilonEridani.QFT.Jets.`) means the subtree. Unset = the whole library. |
+| `EPSILONERIDANI_REDTEAM_DAILY_CAP` | `4` | Redteam audits one worker starts per UTC day. |
+| `EPSILONERIDANI_REDTEAM_MAX_ISSUES` | `3` | Open redteam findings one module may carry at one commit; `gh-safe-issue-create` refuses the next. |
 | `EPSILONERIDANI_QUOTA_CMD` | — | Default for `--quota-cmd`. |
 | `EPSILONERIDANI_AUTO_REFRESH` | _(unset)_ | `1` is the same as `--auto-refresh`. |
 | `EPSILONERIDANI_CLAUDE_CONFIG_DIR` | _(unset)_ | Default for `--claude-config-dir`. |

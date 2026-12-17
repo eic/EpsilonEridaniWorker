@@ -36,7 +36,7 @@ import epsiloneridani_worker as tc
 fill_prompt = tc.agents.fill_prompt
 wrapper_bin = tc.agents.wrapper_bin
 PROMPTS = tc.paths.HERE / "prompts"
-WRAPPERS = ("git-safe-push", "gh-safe-pr-create", "claim.sh")
+WRAPPERS = ("git-safe-push", "gh-safe-pr-create", "gh-safe-issue-create", "claim.sh")
 
 # The keys each call site passes, so a prompt that grows a placeholder without a substitution fails
 # here rather than reaching an agent. Mirrors work_units._do_fixlike / do_roadmap.
@@ -57,6 +57,16 @@ CALL_SITES = {
         REVIEW_DIR="/opt/review",
         RUBRICS="/opt/rubrics/rubrics.md",
         SOURCE_GUIDANCE="",
+        BIN="/bin",
+        BUILD="",
+        BUILD_NOTE="",
+    ),
+    "redteam.md": dict(
+        MODULE="EpsilonEridani.QFT.Some.Module",
+        SHA="0" * 40,
+        KNOWN="  none",
+        AGENT="Claude Code",
+        ROADMAP_DIR="/opt/roadmap/EpsilonEridaniRoadmaps",
         BIN="/bin",
         BUILD="",
         BUILD_NOTE="",

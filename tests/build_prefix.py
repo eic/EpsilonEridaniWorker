@@ -49,6 +49,9 @@ SUBS = dict(
     SOURCE_GUIDANCE="",
     REVIEW_DIGEST="",
     LOCAL_REVIEW="",
+    MODULE="EpsilonEridani.Some.Module",
+    SHA="0" * 40,
+    KNOWN="  none",
 )
 
 fails = 0
@@ -117,7 +120,7 @@ def main():
     print("5) every shipped call site passes the substitutions")
     src = (REPO / "epsiloneridani_worker" / "work_units.py").read_text()
     shipped = re.findall(r'fill_prompt\(\s*HERE / "prompts"', src)
-    check("three shipped call sites", len(shipped) == 3, len(shipped))
+    check("four shipped call sites", len(shipped) == 4, len(shipped))
     check("each passes build_prompt_subs", src.count("**build_prompt_subs(") == len(shipped))
 
     os.environ.pop(ENV, None)

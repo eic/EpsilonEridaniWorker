@@ -1805,7 +1805,7 @@ def run_in_bubble(
     (rounddir / "prompt.txt").write_text(prompt)
     # Stage the write wrappers (contract §1/§4): mounted read-only at /opt/round and put on PATH inside
     # the container, so the agent's ONLY push path is the branch-CAS git-safe-push.
-    for f in ("git-safe-push", "gh-safe-pr-create", "claim.sh"):
+    for f in ("git-safe-push", "gh-safe-pr-create", "gh-safe-issue-create", "claim.sh"):
         shutil.copy(HERE / "scripts" / f, rounddir / f)
         os.chmod(rounddir / f, 0o755)
     if wm in OPENROUTER_MODELS:  # OpenRouter key has no proxy — stage it 0600, mounted read-only
@@ -1845,6 +1845,10 @@ def run_in_bubble(
         "EPSILONERIDANI_PUSH_REMOTE",
         "EPSILONERIDANI_TARGET_MARKER",
         "EPSILONERIDANI_REQUIRE_TARGET_MARKER",
+        # What gh-safe-issue-create holds a redteam round to (work_units.do_redteam sets them).
+        "EPSILONERIDANI_REDTEAM_REPO",
+        "EPSILONERIDANI_REDTEAM_ASSIGNED",
+        "EPSILONERIDANI_REDTEAM_MAX_ISSUES",
     ):
         val = os.environ.get(var)
         if val:

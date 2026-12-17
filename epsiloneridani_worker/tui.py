@@ -62,6 +62,12 @@ def _kind_note(sv: Survey, name: str) -> tuple[str, str]:
         cands = wk.actionable or wk.suppressed
         note = cands[0].reason if cands else "not checked (shallow survey)"
         ready = "1" if wk.actionable else "—"
+    if name == "redteam":
+        # Also pr=0. The note carries the scope, today's count against the cap, and the reminder that
+        # this kind is opt-in, which is why "ready" here never shows up as the next auto round.
+        cands = wk.actionable or wk.suppressed
+        note = cands[0].reason if cands else ""
+        ready = "1" if wk.actionable else "—"
     return ready, note
 
 
@@ -92,6 +98,10 @@ def _expansion_rows(sv: Survey, name: str, titles: dict, areas: list | None) -> 
             rows.append((f"    └ {a}", tag))
         return rows
     wk = sv.kind(name)
+    if name == "redteam":
+        # No PRs to list: the module is chosen when the round starts, not by the survey.
+        cands = wk.actionable or wk.suppressed
+        return [("    └ one merged module per round", cands[0].reason if cands else "")]
     cands = [(c, False) for c in wk.actionable] + [(c, True) for c in wk.suppressed]
     if not cands:
         return [("    └ (none)", "")]
