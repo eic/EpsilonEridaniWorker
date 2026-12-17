@@ -259,7 +259,7 @@ def add_work_flags(p: argparse.ArgumentParser) -> None:
         default=None,
         metavar="AREA",
         help="for roadmap rounds, the single roadmap area to steer toward: a subdirectory of "
-        "the EpsilonEridaniRoadmap repo. List them by opening the dashboard (bare `epsiloneridani`) and "
+        "EpsilonEridaniRoadmaps/ in the roadmap repo. List them by opening the dashboard (bare `epsiloneridani`) and "
         "expanding the roadmap row, or browse github.com/eic/EpsilonEridaniRoadmaps. "
         "Empty string = all areas; omit entirely (and leave $EPSILONERIDANI_ROADMAP_ONLY "
         "unset) to pick a fresh random area each round. Overrides "

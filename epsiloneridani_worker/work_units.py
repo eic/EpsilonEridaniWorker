@@ -71,6 +71,7 @@ from .constants import (
     REVIEW_DAILY_CAP,
     REVIEW_PROVIDER_DOWN_EXIT,
     ROADMAP,
+    ROADMAP_AREAS_DIR,
     SANDBOX_DEFAULT,
 )
 from .fix_context import fix_round_subs
@@ -1708,7 +1709,7 @@ def do_roadmap(w, sv, c, opts, bubble) -> int:
                 AGENT=opts.agent_name,
                 FORK=fork_owner,
                 WORKERID=w.cfg.wid,
-                ROADMAP_DIR="/opt/roadmap/EpsilonEridaniRoadmap",
+                ROADMAP_DIR=f"/opt/roadmap/{ROADMAP_AREAS_DIR}",
                 **build_prompt_subs(bubble=True),
                 REVIEW_DIR="/opt/review",
                 RUBRICS=(
@@ -1733,7 +1734,7 @@ def do_roadmap(w, sv, c, opts, bubble) -> int:
         AGENT=opts.agent_name,
         FORK=fork_owner,
         WORKERID=w.cfg.wid,
-        ROADMAP_DIR=str(refs / "roadmap" / "EpsilonEridaniRoadmap"),
+        ROADMAP_DIR=str(refs / "roadmap" / ROADMAP_AREAS_DIR),
         REVIEW_DIR=str(refs / "review"),
         RUBRICS=(str(bundle) if bundle is not None else f"{refs / 'review' / 'rubrics'} (read every .md file in it)"),
         SOURCE_GUIDANCE=source_guidance,
