@@ -194,6 +194,12 @@ def test_roadmap():
     tc.work_units.do_roadmap(w, None, c, opts, bubble=True)
 
     check("roadmap: bubble target stays canonical", cap.get("target") == EPSILONERIDANI)
+    # The areas live in the directory that carries the roadmap repo's name. The prompt must name the
+    # one that exists, or `any` sends the agent to list a path that is not there.
+    check(
+        "roadmap: bubble prompt reads the areas directory",
+        "`/opt/roadmap/EpsilonEridaniRoadmaps/`" in cap.get("prompt", ""),
+    )
     check("roadmap: --allow-push is the fork", cap.get("allow_push") == FORK)
     check(
         "roadmap: push remote is the fork URL",
@@ -254,6 +260,10 @@ def test_roadmap():
     tc.work_units.do_roadmap(w, None, c, opts, bubble=False)
     host_prompt = host_cap.get("prompt", "")
     check("roadmap: host uses a disposable snapshot", "worker-owned disposable snapshot" in host_prompt)
+    check(
+        "roadmap: host prompt reads the areas directory",
+        f"`{tmp / 'refs' / 'roadmap' / 'EpsilonEridaniRoadmaps'}/`" in host_prompt,
+    )
     check("roadmap: host prompt points at materialized copy", str(materialized["dest"]) in host_prompt)
 
     opts.source = None

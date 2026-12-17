@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .constants import ROADMAP
+from .constants import ROADMAP, ROADMAP_AREAS_DIR
 from .paths import HERE
 
 _SCP_GIT_URL_RE = re.compile(r"^[^/@\s]+@[^:\s]+:.+$")
@@ -80,10 +80,10 @@ def _skip_label(sv=None) -> str:
 
 
 def roadmap_areas(gh) -> list[str]:
-    """The roadmap areas a user can steer toward: the subdirectories of the roadmap repo (each
-    holds a README.md + Suggested.lean). Listed over the API so the TUI can offer a picker. Returns []
+    """The roadmap areas a user can steer toward: the subdirectories of ROADMAP_AREAS_DIR in the
+    roadmap repo (each holds a README.md + Suggested.lean). Listed over the API so the TUI can offer a picker. Returns []
     if it can't be fetched (the picker then falls back to free-text entry)."""
-    out = gh.api_jq(f"repos/{ROADMAP}/contents/EpsilonEridaniRoadmap", '.[] | select(.type=="dir") | .name')
+    out = gh.api_jq(f"repos/{ROADMAP}/contents/{ROADMAP_AREAS_DIR}", '.[] | select(.type=="dir") | .name')
     return sorted(out.splitlines()) if out else []
 
 

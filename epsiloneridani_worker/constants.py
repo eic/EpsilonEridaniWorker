@@ -13,6 +13,9 @@ EPSILONERIDANI_OWNER = EPSILONERIDANI.split("/", 1)[
 ]  # base-repo owner: a bot PR is first-party iff its head lives here
 
 ROADMAP = "eic/EpsilonEridaniRoadmaps"
+# The directory of ROADMAP that holds the areas, one subdirectory each. It carries the repository's own
+# name; the repository's root also holds `Completed/`, which is not an area.
+ROADMAP_AREAS_DIR = "EpsilonEridaniRoadmaps"
 
 REVIEW = "eic/EpsilonEridaniReview"
 

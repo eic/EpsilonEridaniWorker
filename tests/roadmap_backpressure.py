@@ -36,6 +36,22 @@ def main():
         print(f"[{'OK ' if ok else 'XX '}] {message}: {actual!r} (want {expected!r})")
         fails += not ok
 
+    # The area list is read from the directory that exists in the roadmap repo. With the wrong name the
+    # API answers 404, the list is empty, and an unpinned round silently steers toward "all areas".
+    asked = []
+
+    class AreasGH:
+        def api_jq(self, path, jq):
+            asked.append(path)
+            return "Topology\nAlgebra\n"
+
+    check("areas are listed in sorted order", tc.config.roadmap_areas(AreasGH()), ["Algebra", "Topology"])
+    check(
+        "areas are read from the roadmap repo's own-named directory",
+        asked,
+        ["repos/eic/EpsilonEridaniRoadmaps/contents/EpsilonEridaniRoadmaps"],
+    )
+
     prs = [
         pr(1, "roadmap/Topology"),
         pr(2, "roadmap/Topology", "awaiting-review"),
