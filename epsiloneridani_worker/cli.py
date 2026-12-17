@@ -6,7 +6,8 @@ Bare `epsiloneridani` opens a dashboard + launcher; `epsiloneridani work [--loop
 The worker acts on eic/EpsilonEridani as the authenticated `gh` account, and
 treats that account's own PRs as the ones it tends. Each round does exactly ONE unit
 of work, chosen in priority order: rebase → bump → lint-repair → progress → fix-ci → fix → review →
-roadmap.
+roadmap. `redteam`, a semantic audit of merged code that files issues, is opt-in: it runs only
+when `--only` names it.
 The `bump` step adapts a red bump-mathlib PR (the review bot opens those; the worker
 never authors a bump). Merging, abandoning, and de-duplicating PRs is the repo's CI,
 not the worker.
@@ -64,6 +65,7 @@ from .constants import (
     EPSILONERIDANI,
     EX_NOPROGRESS,
     OPENROUTER_MODELS,
+    OPT_IN_TASKS,
     PR_TASKS,
     WORK_TASKS,
 )
@@ -103,6 +105,11 @@ the cascade (priority order; a round does the first that applies):
   fix       address review feedback on one of our PRs
   review    review an open PR (runs the epsiloneridani-review engine)
   roadmap   open a new PR for a roadmap item
+
+opt-in (runs only when --only names it, never in the cascade above):
+  redteam   audit one merged module for statements Lean proves and physics rejects; files each
+            finding as an issue with a compiled exploit, never a PR (capped per day;
+            $EPSILONERIDANI_REDTEAM_MODULE pins a module or a dotted prefix)
 
   With no --only a round walks the whole cascade; --only pins it to a subset,
   --skip drops a subset (and the two combine by subtraction). --pr narrows the
@@ -427,7 +434,9 @@ def resolve_tasks(only_vals: list[str], skip_vals: list[str]) -> list[str]:
     skip = set(parse_only(skip_vals, "--skip"))
     if not skip:
         return only
-    allowed = set(only) if only else set(ALLOWED_TASKS)
+    # The complement of a --skip is "the usual cascade minus these", and the usual cascade does not
+    # contain the opt-in stages: `--skip roadmap` must not quietly start filing issues.
+    allowed = set(only) if only else set(ALLOWED_TASKS) - set(OPT_IN_TASKS)
     tasks = [t for t in ALLOWED_TASKS if t in allowed and t not in skip]
     if not tasks:
         raise SystemExit("--only/--skip leave no work units enabled")
@@ -1224,7 +1233,7 @@ def cli_main() -> int:
 def _ensure_scripts_executable() -> None:
     """A wheel install drops the execute bit on the bundled scripts/ wrappers; restore it so the agents
     can run git-safe-push / gh-safe-pr-create / claim.sh on PATH. Cheap and idempotent."""
-    for f in ("claim.sh", "git-safe-push", "gh-safe-pr-create", "review-local"):
+    for f in ("claim.sh", "git-safe-push", "gh-safe-pr-create", "gh-safe-issue-create", "review-local"):
         p = HERE / "scripts" / f
         try:
             if p.exists() and not os.access(p, os.X_OK):

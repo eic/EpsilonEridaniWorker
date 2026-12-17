@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# gh-safe-issue-create — the ONLY sanctioned way for a redteam round to file a finding.
+#
+# A redteam finding is a claim that the library proves something physics rejects. Whether that is
+# unphysical is a human's call; whether it is PROVED is not, and this wrapper settles that half before
+# anything reaches the tracker. It refuses unless all of the following hold, and files nothing if any
+# check cannot be made (fail closed: the cost of a missed finding is one more audit, the cost of a bad
+# one is a human's attention):
+#
+#   1. The issue goes to the one repository the round is allowed to write to, with a `Semantics: `
+#      title. In particular it can never be pointed at the roadmap repository.
+#   2. The body carries exactly one well-formed finding marker, naming the module the round was
+#      assigned and the commit the checkout is actually at.
+#   3. The checkout's library is untouched, so the exploit is an exploit of the merged code and not of
+#      something the agent edited on the way.
+#   4. The exploit is a file of named theorems outside the library that compiles here and now, with
+#      every theorem's axioms printed and inside the project's allowlist (so no `sorry`).
+#   5. No open finding, and no finding a human closed as "not planned", already has the same
+#      declaration and probe; and the module does not already carry the per-commit maximum of open
+#      findings.
+#
+# Usage (these four flags and nothing else; labels and assignees are not the agent's to choose):
+#   gh-safe-issue-create --repo <owner/name> --title "Semantics: ..." --body-file <file> --exploit <file.lean>
+#
+# Env:
+#   EPSILONERIDANI_REDTEAM_REPO        the repository findings go to (default eic/EpsilonEridani)
+#   EPSILONERIDANI_REDTEAM_ASSIGNED    the module this round was assigned; the marker must name it
+#   EPSILONERIDANI_REDTEAM_MAX_ISSUES  open findings one module may carry at one commit (default 3)
+#   EPSILONERIDANI_BUILD_PREFIX        prefix for the compile, as for the round's own builds
+#
+# Exit 0 and the issue URL on stdout when filed; 1 with the reason on stderr otherwise.
+set -uo pipefail
+
+ALLOWED_REPO="${EPSILONERIDANI_REDTEAM_REPO:-eic/EpsilonEridani}"
+ASSIGNED="${EPSILONERIDANI_REDTEAM_ASSIGNED:-}"
+MAX_ISSUES="${EPSILONERIDANI_REDTEAM_MAX_ISSUES:-3}"
+TITLE_PREFIX="Semantics: "
+ALLOWED_AXIOMS=(propext Classical.choice Quot.sound)
+PROBES=(unphysical-model-admitted physical-model-excluded inconsistent-hypotheses content-in-hypotheses
+        junk-value wrong-value broken-symmetry incompatible-composition)
+CLASSES=(wrong vacuous underconstrained junk)
+OWNERS=(code roadmap)
+# What "the library" is for check 3: the code, and everything that decides what it is compiled against.
+LIB_PATHS=(EpsilonEridani lakefile.toml lakefile.lean lake-manifest.json lean-toolchain)
+
+die() { echo "gh-safe-issue-create: $*" >&2; exit 1; }
+
+one_of() {  # one_of <value> <allowed...>
+    local v="$1" a; shift
+    for a in "$@"; do [[ "$v" == "$a" ]] && return 0; done
+    return 1
+}
+
+REPO=""; TITLE=""; BODY_FILE=""; EXPLOIT=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --repo|--title|--body-file|--exploit)
+            [[ $# -ge 2 ]] || die "$1 needs a value"
+            case "$1" in
+                --repo) REPO="$2";;
+                --title) TITLE="$2";;
+                --body-file) BODY_FILE="$2";;
+                --exploit) EXPLOIT="$2";;
+            esac
+            shift 2;;
+        *) die "unexpected argument '$1' (accepted: --repo, --title, --body-file, --exploit)";;
+    esac
+done
+[[ -n "$TITLE" && -n "$BODY_FILE" && -n "$EXPLOIT" ]] || die "--title, --body-file and --exploit are all required"
+[[ -f "$BODY_FILE" ]] || die "body file '$BODY_FILE' does not exist"
+[[ -f "$EXPLOIT" ]] || die "exploit file '$EXPLOIT' does not exist"
+command -v jq >/dev/null || die "jq is required"
+
+# 1) Destination and title.
+[[ "${REPO:-$ALLOWED_REPO}" == "$ALLOWED_REPO" ]] \
+    || die "findings are filed in $ALLOWED_REPO only, not '$REPO' (a finding against a roadmap target is filed there too, with owner \"roadmap\")"
+REPO="$ALLOWED_REPO"
+[[ "$TITLE" == "$TITLE_PREFIX"?* ]] || die "the title must start with '$TITLE_PREFIX'"
+[[ "$TITLE" != *$'\n'* && ${#TITLE} -le 150 ]] || die "the title must be one line of at most 150 characters"
+
+# 2) The marker.
+mapfile -t markers < <(grep -oE '<!--epsiloneridani-redteam:v1 \{[^}]*\}-->' "$BODY_FILE")
+[[ ${#markers[@]} -eq 1 ]] || die "the body must carry exactly one finding marker (found ${#markers[@]}):
+  <!--epsiloneridani-redteam:v1 {\"module\":\"...\",\"decl\":\"...\",\"probe\":\"...\",\"class\":\"...\",\"owner\":\"code|roadmap\",\"sha\":\"...\"}-->"
+marker_json="${markers[0]#<!--epsiloneridani-redteam:v1 }"
+marker_json="${marker_json%-->}"
+field() { jq -er --arg k "$1" '.[$k] | strings' <<<"$marker_json" 2>/dev/null; }
+MODULE="$(field module)" || die "the marker is not valid JSON, or has no string \"module\""
+DECL="$(field decl)" || die "the marker has no string \"decl\""
+PROBE="$(field probe)" || die "the marker has no string \"probe\""
+CLASS="$(field class)" || die "the marker has no string \"class\""
+OWNER="$(field owner)" || die "the marker has no string \"owner\""
+SHA="$(field sha)" || die "the marker has no string \"sha\""
+[[ "$MODULE" =~ ^EpsilonEridani(\.[A-Za-z_][A-Za-z0-9_\']*)+$ ]] || die "marker module '$MODULE' is not a library module name"
+[[ -n "$DECL" && "$DECL" != *[[:space:]]* ]] || die "marker decl must be one fully qualified name"
+one_of "$PROBE" "${PROBES[@]}" || die "marker probe '$PROBE' is not one of: ${PROBES[*]}"
+one_of "$CLASS" "${CLASSES[@]}" || die "marker class '$CLASS' is not one of: ${CLASSES[*]}"
+one_of "$OWNER" "${OWNERS[@]}" || die "marker owner '$OWNER' is not one of: ${OWNERS[*]}"
+[[ -z "$ASSIGNED" || "$MODULE" == "$ASSIGNED" ]] \
+    || die "this round was assigned $ASSIGNED; a finding in $MODULE is not its to file (say so in your report instead)"
+grep -q '^```lean' "$BODY_FILE" || die "the body must show the exploit in a \`\`\`lean block"
+
+# 3) The checkout: at the commit the marker names, with the library exactly as merged.
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git checkout"
+head="$(git -C "$top" rev-parse HEAD 2>/dev/null)" || die "cannot read the checkout's HEAD"
+[[ "$SHA" == "$head" ]] \
+    || die "the marker says sha $SHA but this checkout is at $head — the exploit is checked against the checkout, so the marker (and the permalink) must name $head"
+dirty="$(git -C "$top" status --porcelain --untracked-files=all -- "${LIB_PATHS[@]}" 2>/dev/null)" \
+    || die "cannot read the checkout's status"
+[[ -z "$dirty" ]] || die "the library differs from $head, so this would not be an exploit of the merged code:
+$dirty
+Restore it (git checkout -- . ; remove files you added under EpsilonEridani/) and compile the exploit again."
+[[ -f "$top/${MODULE//.//}.lean" ]] || die "module $MODULE does not exist at $head"
+exploit_abs="$(realpath "$EXPLOIT")" || die "cannot resolve '$EXPLOIT'"
+[[ "$exploit_abs" == "$top"/* && "$exploit_abs" != "$top"/EpsilonEridani/* && "$exploit_abs" == *.lean ]] \
+    || die "the exploit must be a .lean file inside the checkout and outside EpsilonEridani/ (e.g. RedTeam/Exploit.lean)"
+
+# 4) The exploit: named theorems, their axioms printed, compiling now.
+if hit="$(grep -nE '(^|[^A-Za-z0-9_.])(sorry|admit|native_decide|set_option)([^A-Za-z0-9_]|$)' "$exploit_abs")"; then
+    die "the exploit mentions sorry/admit/native_decide/set_option (also in a comment: reword it):
+$hit"
+fi
+if hit="$(grep -nE '^[[:space:]]*((private|protected|noncomputable|unsafe)[[:space:]]+)*axiom[[:space:]]' "$exploit_abs")"; then
+    die "the exploit declares an axiom:
+$hit"
+fi
+if hit="$(grep -nE '^[[:space:]]*example([^A-Za-z0-9_]|$)' "$exploit_abs")"; then
+    die "the exploit uses \`example\`, whose axioms cannot be printed; name each statement (theorem RedTeam.foo ...):
+$hit"
+fi
+n_thm="$(grep -cE '^[[:space:]]*((private|protected)[[:space:]]+)*(theorem|lemma)[[:space:]]' "$exploit_abs")"
+n_print="$(grep -cE '^[[:space:]]*#print axioms[[:space:]]' "$exploit_abs")"
+[[ "$n_thm" -ge 1 ]] || die "the exploit proves nothing: it has no theorem"
+[[ "$n_print" -ge "$n_thm" ]] || die "the exploit has $n_thm theorem(s) but $n_print \`#print axioms\` line(s); print the axioms of every one"
+
+compile=(lake env lean "$exploit_abs")
+# The round's own builds may run through a prefix (a bigger machine); so does this one. Split on
+# whitespace: the worker has already validated the prefix as a shell word list, and a prefix whose
+# words need quoting is not something this wrapper can honour without evaluating it.
+read -r -a prefix <<<"${EPSILONERIDANI_BUILD_PREFIX:-}"
+[[ ${#prefix[@]} -gt 0 ]] && compile=("${prefix[@]}" "${compile[@]}")
+echo "gh-safe-issue-create: compiling the exploit: ${compile[*]}" >&2
+out="$(cd "$top" && "${compile[@]}" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] || die "the exploit does not compile (rc=$rc):
+$(tail -n 40 <<<"$out")"
+grep -qE '(^|[^A-Za-z])error:' <<<"$out" && die "the exploit reports an error:
+$(grep -E 'error:' <<<"$out" | head -n 20)"
+grep -qi 'sorry' <<<"$out" && die "the exploit depends on sorry:
+$(grep -i 'sorry' <<<"$out" | head -n 20)"
+n_reports="$(grep -cE 'depends on axioms:|does not depend on any axioms' <<<"$out")"
+[[ "$n_reports" -ge "$n_thm" ]] \
+    || die "expected an axiom report for each of the $n_thm theorem(s), saw $n_reports in the compile output"
+flat="$(tr '\n' ' ' <<<"$out")"
+while read -r ax; do
+    [[ -z "$ax" ]] && continue
+    one_of "$ax" "${ALLOWED_AXIOMS[@]}" || die "the exploit depends on the axiom '$ax' (allowed: ${ALLOWED_AXIOMS[*]})"
+done < <(grep -oE 'depends on axioms: \[[^]]*\]' <<<"$flat" | sed -E 's/^[^[]*\[//; s/\]$//' | tr ',' '\n' | tr -d ' ' | sort -u)
+
+# 5) Not already filed, not already refused, and not one finding too many.
+existing="$(gh issue list --repo "$REPO" --state all --limit 500 --search 'in:title "Semantics:"' \
+    --json number,title,state,stateReason,body)" \
+    || die "cannot list the findings already filed in $REPO, so cannot rule out a duplicate — not filing"
+# Each issue that is a finding, as {number, state, reason, m: <marker>}.
+found="$(jq -c --arg prefix "$TITLE_PREFIX" '
+    [ .[]
+      | select((.title // "") | startswith($prefix))
+      | . as $i
+      | (try ((.body // "") | capture("<!--epsiloneridani-redteam:v1 (?<m>\\{[^}\\n]*\\})-->") | .m | fromjson) catch null)
+      | select(type == "object")
+      | {number: $i.number, state: ($i.state // "" | ascii_upcase), reason: ($i.stateReason // "" | ascii_upcase), m: .} ]
+    ' <<<"$existing")" || die "cannot read the list of findings already filed — not filing"
+dup="$(jq -r --arg d "$DECL" --arg p "$PROBE" '
+    [ .[] | select(.m.decl == $d and .m.probe == $p)
+          | select(.state == "OPEN" or .reason == "NOT_PLANNED")
+          | "#\(.number) (\(if .state == "OPEN" then "open" else "closed as not planned" end))" ] | join(", ")
+    ' <<<"$found")" || die "cannot check for a duplicate — not filing"
+[[ -z "$dup" ]] || die "already reported: $dup has the same declaration ($DECL) and probe ($PROBE). Do not file it again; if you have new evidence, say so in your report."
+n_open="$(jq -r --arg m "$MODULE" --arg s "$SHA" \
+    '[ .[] | select(.state == "OPEN" and .m.module == $m and .m.sha == $s) ] | length' <<<"$found")" \
+    || die "cannot count the open findings on $MODULE — not filing"
+[[ "$n_open" -lt "$MAX_ISSUES" ]] \
+    || die "$MODULE already carries $n_open open finding(s) at this commit (the limit is $MAX_ISSUES). Keep the rest for your report."
+
+# File it. The labels are a convenience for triage, not the finding's identity (the marker is), and an
+# account without triage rights cannot apply them, so their failure must not lose the finding.
+echo "gh-safe-issue-create: gh issue create --repo $REPO --title $TITLE" >&2
+if url="$(gh issue create --repo "$REPO" --title "$TITLE" --body-file "$BODY_FILE" \
+        --label semantics --label semantics/unconfirmed)"; then
+    echo "$url"
+    exit 0
+fi
+echo "gh-safe-issue-create: could not file with the labels 'semantics' and 'semantics/unconfirmed' (missing, or not this account's to apply) — filing without them" >&2
+url="$(gh issue create --repo "$REPO" --title "$TITLE" --body-file "$BODY_FILE")" || die "gh issue create failed"
+echo "$url"

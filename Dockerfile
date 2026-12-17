@@ -83,7 +83,7 @@ COPY epsiloneridani_worker ./epsiloneridani_worker
 # worker from a checkout rather than an installed wheel.
 RUN ln -s /opt/epsiloneridani/scripts/oauth_refresh_loop.py /usr/local/bin/epsiloneridani-oauth-refresh \
     && install -m 0755 scripts/docker-entrypoint /usr/local/bin/epsiloneridani-entrypoint \
-    && chmod 0755 epsiloneridani scripts/oauth_refresh_loop.py scripts/claim.sh scripts/gh-safe-pr-create scripts/git-safe-push \
+    && chmod 0755 epsiloneridani scripts/oauth_refresh_loop.py scripts/claim.sh scripts/gh-safe-pr-create scripts/gh-safe-issue-create scripts/git-safe-push \
     && ./epsiloneridani --help >/dev/null \
     && git config --system user.name "EpsilonEridani Worker" \
     && git config --system user.email "epsiloneridani-worker@users.noreply.github.com" \

@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import salvage
+from . import redteam, salvage
 from .agents import (
     AuthoringProfile,
     _codex_review_model_override,
@@ -62,15 +62,21 @@ from .constants import (
     MAX_INFRA_REFUNDS,
     MAX_OPEN_PRS,
     OPENROUTER_MODELS,
+    OPT_IN_TASKS,
     PR_TASKS,
     PROGRESS_MIN_PRS,
     PROGRESS_TOOL_LINE,
     PROGRESS_TOOL_TAIL,
+    REDTEAM_CLAIM_TRIES,
+    REDTEAM_DAILY_CAP,
+    REDTEAM_MAX_ISSUES,
+    REDTEAM_MODULE_ENV,
     REVIEW,
     REVIEW_AFFINITY_GRACE_S,
     REVIEW_DAILY_CAP,
     REVIEW_PROVIDER_DOWN_EXIT,
     ROADMAP,
+    ROADMAP_AREAS_DIR,
     SANDBOX_DEFAULT,
 )
 from .fix_context import fix_round_subs
@@ -108,7 +114,10 @@ from .survey import (
 
 
 def want(only: list[str], task: str) -> bool:
-    """Is this work-unit stage enabled? Empty `only` ⇒ everything (do-whatever-is-helpful)."""
+    """Is this work-unit stage enabled? Empty `only` ⇒ everything (do-whatever-is-helpful), except
+    the opt-in stages (OPT_IN_TASKS), which run only when `only` names them."""
+    if task in OPT_IN_TASKS:
+        return task in only
     return (not only) or (task in only)
 
 
@@ -456,6 +465,14 @@ def run_round(w: Worker, opts: RoundOpts) -> int:
             if rc is not None:
                 return rc  # performed (or dry-run); else (None) claimed-elsewhere → try next candidate
             declined.append((stage, c.pr))
+    # `redteam` audits merged code and names no PR either, so a targeted round does not do it. It is
+    # opt-in (want() is False unless --only names it) and comes before `roadmap`, so a worker given
+    # both audits up to its daily cap and authors for the rest of the day.
+    if want(opts.only, "redteam") and not getattr(opts, "prs", ()):
+        for c in sv.redteam.actionable:
+            rc = dispatch("redteam", w, sv, c, opts)
+            if rc is not None:
+                return rc
     # `roadmap` authors a PR that does not exist yet, so it can never be one of the PRs `--pr` named.
     # A targeted round that finds nothing to do on its targets stops rather than falling through to
     # authoring: the operator asked for those PRs, and unrelated work is not a substitute for them.
@@ -481,7 +498,9 @@ def run_round(w: Worker, opts: RoundOpts) -> int:
             f"nothing actionable on the requested PR(s) {', '.join(f'#{n}' for n in opts.prs)} this "
             f"round ({scope}) — see the per-PR reasons above; no unrelated work was done"
         )
-    raise NoProgress(f"no eligible work this round under {scope}")
+    capped = sv.redteam.suppressed if want(opts.only, "redteam") else []
+    why = f" (redteam: {capped[0].reason})" if capped else ""
+    raise NoProgress(f"no eligible work this round under {scope}{why}")
 
 
 # Authoring/fixing stages whose success MUST leave a mark on GitHub (a push, a new PR, or — for a
@@ -495,7 +514,9 @@ PROGRESS_GUARDED = {"rebase", "fix", "fix-ci", "bump", "lint-repair", "roadmap"}
 
 # Stages whose agent edits the checkout. `review` and `progress` do not, and a bubble round works
 # inside the container, so the host checkout would say nothing about it either way.
-FILE_CHANGE_STAGES = {"rebase", "fix", "fix-ci", "bump", "lint-repair", "roadmap"}
+# `redteam` is told to change nothing, which is exactly why it is listed: a round that left edits
+# behind did something it was not asked to, and this is where that shows.
+FILE_CHANGE_STAGES = {"rebase", "fix", "fix-ci", "bump", "lint-repair", "roadmap", "redteam"}
 _MAX_CHANGED_FILES = 25
 
 
@@ -809,6 +830,7 @@ def dispatch(stage: str, w: Worker, sv: Survey, c: Candidate, opts: RoundOpts) -
         "lint-repair": do_lint_repair,
         "progress": do_progress,
         "roadmap": do_roadmap,
+        "redteam": do_redteam,
     }[stage]
     # Announce the round up front so the log says what was chosen, on which PR (as a clickable URL),
     # with which agent and sandbox — the same line for every stage.
@@ -819,6 +841,8 @@ def dispatch(stage: str, w: Worker, sv: Survey, c: Candidate, opts: RoundOpts) -
         what = f"new PR (area: {c.reason or 'any'})"
     elif stage == "progress":
         what = c.reason or "roadmap progress report"
+    elif stage == "redteam":
+        what = f"audit one module ({redteam.scope() or 'whole library'})"
     else:
         what = c.reason or (c.head[:12] if c.head else "")
     if stage == "review":
@@ -1742,3 +1766,107 @@ def do_roadmap(w, sv, c, opts, bubble) -> int:
     )
     prefetch_build_caches(w.cfg.checkout)
     return run_agent_host(w.cfg.checkout, prompt, _effective_authoring_profile(opts), w.cfg.logdir)
+
+
+def do_redteam(w, sv, c, opts, bubble) -> int | None:
+    """Audit one merged module for statements Lean proves and physics rejects (prompts/redteam.md).
+
+    The worker, not the agent, chooses the module: that is what lets a claim de-contend two workers
+    before either has spent anything, and what lets the ledger rotate through the library instead of
+    returning to whatever looks most interesting. The agent's only write is gh-safe-issue-create, which
+    recompiles the exploit against the checkout before it files anything.
+
+    A round that files nothing is a success and is recorded as one; that is why this stage is not in
+    PROGRESS_GUARDED. Returns None when every module it tried is being audited by someone else."""
+    ledger = redteam.Ledger(redteam.ledger_path(w.cfg.state))
+    used = ledger.today_count()
+    if used >= REDTEAM_DAILY_CAP:  # the survey read the same file, but a round can start a day late
+        raise NoProgress(f"redteam: daily cap reached ({used}/{REDTEAM_DAILY_CAP} audits today)")
+    try:
+        sha, paths = redteam.list_library(w.gh)
+        found = redteam.marker_issues(w.gh)
+    except GitHubError as e:
+        # Without the list of findings already filed the agent would be auditing blind and the wrapper
+        # would refuse everything it tried to file. A transient failure: back off, do not escalate.
+        raise NoProgress(f"redteam: {e} — not auditing this round") from None
+    scope = redteam.scope()
+    modules = redteam.modules_in_scope(paths, scope)
+    if not modules:
+        # A scope that selects nothing never heals on its own, so stop where the message is readable.
+        raise Die(f"redteam: ${REDTEAM_MODULE_ENV}={scope!r} selects no module under {redteam.LIB_ROOT}/")
+
+    claim_repo = claims_repo()
+    claim_env = {**os.environ, "CLAIM_REPO": claim_repo}
+    module = None
+    for cand in redteam.order_candidates(modules, ledger)[:REDTEAM_CLAIM_TRIES]:
+        key = redteam.claim_key(cand)
+        rc = subprocess.run([CLAIM_SH, "acquire", key, str(CLAIM_TTL_S)], capture_output=True, env=claim_env).returncode
+        if rc == 1:
+            log(f"  redteam: {cand} is being audited by another worker — trying another (COOP dedup)")
+            continue
+        module = cand
+        if rc == 0:
+
+            def release(key=key) -> None:
+                subprocess.run([CLAIM_SH, "release", key], capture_output=True, env=claim_env)
+
+            w.rc.add_cleanup(release)
+            w.claims.start_heartbeat(key, claim_repo)
+        else:
+            # [COOP] only: an unclaimed audit risks a duplicated one, and the wrapper still refuses a
+            # duplicate finding.
+            log(f"  redteam: claim acquire errored (rc={rc}) against {claim_repo} — auditing unclaimed")
+        break
+    if module is None:
+        return None
+
+    refs = w.cfg.state / "refs"
+    if not fetch_ref(ROADMAP, refs / "roadmap"):
+        raise Die(f"fetch {ROADMAP} failed")
+    # What the wrapper holds the agent to. Set here, in the worker, so the agent cannot widen them.
+    os.environ["EPSILONERIDANI_REDTEAM_REPO"] = EPSILONERIDANI
+    os.environ["EPSILONERIDANI_REDTEAM_ASSIGNED"] = module
+    os.environ["EPSILONERIDANI_REDTEAM_MAX_ISSUES"] = str(REDTEAM_MAX_ISSUES)
+    known = [f for f in found if f["marker"].get("module") == module]
+    log(f"→ REDTEAM module: {module} @ {sha[:12]}  ({len(modules)} in scope, {len(known)} finding(s) already filed)")
+    # One render for both sandboxes: only where the roadmap and the wrappers are mounted differs.
+    roadmap_dir = f"/opt/roadmap/{ROADMAP_AREAS_DIR}" if bubble else str(refs / "roadmap" / ROADMAP_AREAS_DIR)
+    prompt = fill_prompt(
+        HERE / "prompts" / "redteam.md",
+        MODULE=module,
+        SHA=sha,
+        KNOWN=redteam.known_block(found, module),
+        AGENT=opts.agent_name,
+        ROADMAP_DIR=roadmap_dir,
+        BIN=wrapper_bin(bubble=bubble),
+        **build_prompt_subs(bubble),
+    )
+    ledger.start()  # charged up front, as bump and lint-repair are: a round that dies spent the quota
+    if bubble:
+        rc = run_in_bubble(w, EPSILONERIDANI, prompt, opts, mounts=[f"{refs / 'roadmap'}:/opt/roadmap:ro"])
+    else:
+        if not prepare_checkout(w.cfg):
+            raise Die("checkout failed")
+        # Audit the commit the listing described, not whatever main has become since: the marker, the
+        # permalink and the wrapper's check all name one sha, and on the host we can make that true.
+        pin = ["git", "-C", str(w.cfg.checkout), "checkout", "-q", "--detach", sha]
+        if subprocess.run(pin).returncode:
+            raise Die(f"redteam: could not check out {sha[:12]}")
+        prefetch_build_caches(w.cfg.checkout)
+        rc = run_agent_host(w.cfg.checkout, prompt, _effective_authoring_profile(opts), w.cfg.logdir)
+    if rc != 0:
+        return rc  # not recorded as audited, so the rotation comes back to this module
+    filed = 0
+    try:
+        before = {f["number"] for f in found}
+        new = [f for f in redteam.marker_issues(w.gh) if f["number"] not in before]
+        mine = [f for f in new if f["marker"].get("module") == module]
+        filed = len(mine)
+        for f in mine:
+            log(f"  redteam: filed #{f['number']}  https://github.com/{EPSILONERIDANI}/issues/{f['number']}")
+    except GitHubError as e:
+        log(f"  redteam: could not count what was filed ({e}); recording the audit without a count")
+    if not filed:
+        log(f"  redteam: {module} audited, nothing filed — recorded in {redteam.ledger_path(w.cfg.state).name}")
+    ledger.record(module, sha, filed)
+    return rc

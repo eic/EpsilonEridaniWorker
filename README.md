@@ -71,7 +71,7 @@ keypresses, no Enter:
 | `↑` / `↓` (or `k` / `j`) | move the cursor between kinds |
 | `→` / `←` | expand / collapse the selected kind — list its PRs with titles (or, on `roadmap`, the areas) |
 | `Enter` | run one round of the selected kind |
-| `1`–`7` | run one round of that numbered kind directly |
+| `1`–`9` | run one round of that numbered kind directly |
 | `l` / `L` | add a persistent worker for the auto cascade / selected kind |
 | `o` / `x` | pick the single roadmap area (`--roadmap-only`) / edit the skipped areas (`--roadmap-skip`) |
 | `m` / `s` | cycle the agent / toggle the sandbox (host ↔ bubble) |
@@ -103,6 +103,10 @@ A round does exactly one unit of work: the first of these that applies.
 | **Fix** | Address the review findings on one of our PRs: fix the code, or contest a wrong finding on its thread. |
 | **Review** | Review an open PR whose head is green but not yet reviewed, with the `epsiloneridani-review` engine. Maintenance on our own PRs takes priority so author-action work (`ci-failed` or `awaiting-author`) cannot be starved by unrelated reviews. |
 | **Roadmap** | Otherwise, open a new PR advancing a [roadmap](https://github.com/eic/EpsilonEridaniRoadmaps) target. |
+
+One more kind of work is outside that order and runs only when you ask for it by
+name: **Redteam**, a semantic audit of merged code. See
+[Auditing merged code](#auditing-merged-code-redteam).
 
 Review selection is cooperative across community workers. The worker named by
 the latest scoreboard gets a 20-minute first-refusal window on that PR's next
@@ -152,6 +156,9 @@ epsiloneridani work --loop --only fix,fix-ci # only tend to our own PRs
 epsiloneridani work --loop --skip roadmap    # everything except authoring new PRs
 ```
 
+`redteam` is opt-in: no cascade includes it, and `--skip` does not add it. Only
+`--only redteam` (alone, or in a list) runs it.
+
 Roadmap rounds steer toward one area, a subdirectory of the
 [roadmap](https://github.com/eic/EpsilonEridaniRoadmaps):
 
@@ -175,6 +182,52 @@ Adjust with `--roadmap-extra-identities` (logins that count as your own side) or
 turn it off with `--ignore-claims`; see [the reference](docs/reference.md).
 Assigned intentions carrying the maintainer-applied `administrative-hold` label are binding for
 every worker, including the assignee's own workers, and cannot be disabled by those options.
+
+### Auditing merged code: `redteam`
+
+Everything on `main` compiles, so every theorem there is true of the definitions
+it is stated about. Nothing checks that those definitions mean the physics their
+names claim. A redteam round looks for that gap in one merged module: a statement
+Lean proves and physics rejects. It opens no pull request and changes no code. Its
+only output is an issue.
+
+```bash
+epsiloneridani work --only redteam                  # audit one module, then exit
+epsiloneridani work --loop --only redteam,roadmap   # audit up to the daily cap, author otherwise
+EPSILONERIDANI_REDTEAM_MODULE=EpsilonEridani.QFT.Scattering.DIS epsiloneridani work --only redteam
+```
+
+- **The worker picks the module**, not the agent: one it has never audited, else
+  the one it audited longest ago, stepping past any module another worker holds
+  an `audit/<module>` claim on. `EPSILONERIDANI_REDTEAM_MODULE` pins one module,
+  or confines the rotation to a subtree when given a dotted prefix.
+- **A finding is a compiled exploit plus a physics claim.** The agent files
+  through `gh-safe-issue-create`, which recompiles the exploit against the
+  checkout and refuses unless the library is exactly as merged, every theorem's
+  axioms are printed and inside the project's allowlist, and the issue names the
+  assigned module and the checkout's commit. Whether the result is unphysical is
+  left to a human; that it is proved is not.
+- **Findings are deduplicated by declaration and probe.** The wrapper refuses one
+  that is already open. Closing a finding as *not planned* is how a maintainer
+  says "this is not a finding": the wrapper will not file it again. Closing it as
+  completed leaves it free to be filed again if the code regresses.
+- **It is bounded.** A worker starts at most `EPSILONERIDANI_REDTEAM_DAILY_CAP`
+  audits per UTC day (default 4), and a module carries at most
+  `EPSILONERIDANI_REDTEAM_MAX_ISSUES` open findings per commit (default 3).
+- **Filing nothing is a normal result.** The audit is still recorded, in
+  `redteam-audits.json` in the worker's state directory, so the rotation moves on.
+  That record is local: it rotates your own workers, not every operator's.
+
+Issues are titled `Semantics: …` and labelled `semantics` and
+`semantics/unconfirmed` when the labels exist and the account may apply them;
+otherwise they are filed unlabelled. Each body carries a machine-readable marker:
+
+```text
+<!--epsiloneridani-redteam:v1 {"module":"…","decl":"…","probe":"…","class":"…","owner":"code|roadmap","sha":"…"}-->
+```
+
+The worker never repairs what it finds. Confirming a finding, and deciding the
+repair, is a human's call.
 
 ### Which PRs: `--pr`
 

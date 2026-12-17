@@ -84,6 +84,8 @@ RUN_STDLIB=(
   quota_cache_fp.py
   quota_loop_refresh.py
   rebase_handoff.py
+  redteam_issue_wrapper.py
+  redteam_stage.py
   review_sync_failure.py
   quota_claude_bootstrap.py
   quota_claude_no_weekly_cap.py
