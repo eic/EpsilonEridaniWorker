@@ -134,6 +134,17 @@ check(
     rt.modules_in_scope(PATHS, "EpsilonEridani.QFT.Jet") == ["EpsilonEridani.QFT.Jet"],
 )
 check("a trailing dot is tolerated", len(rt.modules_in_scope(PATHS, "EpsilonEridani.QFT.")) == 3)
+# A module with a directory of the same name beside it: the name is a pin, not a subtree.
+BOTH = PATHS + ["EpsilonEridani/QFT/Jets.lean"]
+check(
+    "a name that is both a module and a prefix pins the module",
+    rt.modules_in_scope(BOTH, "EpsilonEridani.QFT.Jets") == ["EpsilonEridani.QFT.Jets"],
+)
+check(
+    "and with a trailing dot selects the subtree, the module included",
+    rt.modules_in_scope(BOTH, "EpsilonEridani.QFT.Jets.")
+    == ["EpsilonEridani.QFT.Jets", "EpsilonEridani.QFT.Jets.Basic", "EpsilonEridani.QFT.Jets.Frame"],
+)
 check("a scope that selects nothing returns nothing", rt.modules_in_scope(PATHS, "EpsilonEridani.Nope") == [])
 check("claim key is ref-safe", rt.claim_key("EpsilonEridani.QFT.Foo'") == "audit/EpsilonEridani.QFT.Foo-")
 
@@ -231,15 +242,46 @@ check(
     raises(tc.github.GitHubError, lambda: rt.list_library(fake_gh("a b", "true\nx"))),
 )
 
+
+# --- listing the findings: a full page is not known to be the whole list --------------------------
+def searching_gh(n):
+    asked = {}
+
+    def issue_search(_repo, _query, _fields, *, state="all", limit=200):
+        asked["limit"] = limit
+        return [dict(ISSUES[0], number=100 + i) for i in range(n)]
+
+    return SimpleNamespace(issue_search=issue_search), asked
+
+
+gh, asked = searching_gh(3)
+check("the findings are listed", len(rt.marker_issues(gh)) == 3)
+check("up to the limit the wrapper also reads to", asked["limit"] == rt.LIST_LIMIT == 1000)
+check(
+    "a listing that reaches the limit raises rather than passing for complete",
+    raises(tc.github.GitHubError, lambda: rt.marker_issues(searching_gh(rt.LIST_LIMIT)[0])),
+)
+wrapper_src = (Path(tc.paths.HERE) / "scripts" / "gh-safe-issue-create").read_text()
+check("the wrapper's limit is the same number", f"LIST_LIMIT={rt.LIST_LIMIT}\n" in wrapper_src)
+
 # --- 3) do_redteam: the worker assigns the module ------------------------------------------------
 LIB = ["EpsilonEridani/A.lean", "EpsilonEridani/B.lean", "EpsilonEridani/C.lean"]
 SHA = "1" * 40
 
 
 def run_do_redteam(
-    tmp, *, claim_rc=None, agent_rc=0, issues_after=None, scope="", cap=None, list_error=False, seed_audits=()
+    tmp,
+    *,
+    claim_rc=None,
+    agent_rc=0,
+    issues_after=None,
+    scope="",
+    cap=None,
+    list_error=False,
+    seed_audits=(),
+    bubble=False,
 ):
-    """Drive do_redteam on the host path with every outside effect stubbed. Returns what happened."""
+    """Drive do_redteam with every outside effect stubbed. Returns what happened."""
     state = Path(tmp) / "state"
     seen = {"claims": [], "prompt": None, "cleanups": 0, "heartbeats": [], "env": {}}
     led = rt.Ledger(rt.ledger_path(state))
@@ -284,6 +326,7 @@ def run_do_redteam(
         (wu, "prepare_checkout"): wu.prepare_checkout,
         (wu, "prefetch_build_caches"): wu.prefetch_build_caches,
         (wu, "run_agent_host"): wu.run_agent_host,
+        (wu, "run_in_bubble"): wu.run_in_bubble,
         (wu.subprocess, "run"): wu.subprocess.run,
     }
     saved_env = dict(os.environ)
@@ -295,6 +338,8 @@ def run_do_redteam(
     wu.prepare_checkout = lambda _cfg: True
     wu.prefetch_build_caches = lambda _co: None
     wu.run_agent_host = fake_agent
+    wu.run_in_bubble = lambda _w, _target, prompt, _opts, **_k: fake_agent(None, prompt, None, None)
+    os.environ["EPSILONERIDANI_REDTEAM_SHA"] = "left over from another round"
     wu.subprocess.run = fake_run
     os.environ.pop("EPSILONERIDANI_BUILD_PREFIX", None)
     if scope:
@@ -303,7 +348,7 @@ def run_do_redteam(
         os.environ.pop(tc.REDTEAM_MODULE_ENV, None)
     out = SimpleNamespace(rc=None, err=None, seen=seen)
     try:
-        out.rc = wu.do_redteam(w, None, tc.Candidate(0, "", ""), opts, False)
+        out.rc = wu.do_redteam(w, None, tc.Candidate(0, "", ""), opts, bubble)
     except (tc.config.NoProgress, tc.config.Die) as e:
         out.err = e
     finally:
@@ -333,6 +378,10 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     check("and which repository findings go to", r.seen["env"].get("EPSILONERIDANI_REDTEAM_REPO") == tc.EPSILONERIDANI)
     check(
+        "and which commit the worker checked out, to hold HEAD to",
+        r.seen["env"].get("EPSILONERIDANI_REDTEAM_SHA") == SHA,
+    )
+    check(
         "the claim is heartbeated and released",
         r.seen["heartbeats"] == ["audit/EpsilonEridani.B"] and r.seen["cleanups"] == 1,
     )
@@ -349,6 +398,21 @@ with tempfile.TemporaryDirectory() as tmp:
     new = ISSUES[:1] + [{"number": 11, "state": "OPEN", "title": "Semantics: new", "body": MARK.replace("foo", "bar")}]
     r = run_do_redteam(tmp, scope="EpsilonEridani.A", issues_after=new)
     check("a finding filed this round is counted", r.ledger.audits["EpsilonEridani.A"]["filed"] == 1)
+    withdrawn = ISSUES[:1] + [dict(new[1], state="CLOSED", stateReason="COMPLETED")]
+    r = run_do_redteam(tmp, scope="EpsilonEridani.A", issues_after=withdrawn)
+    check("one the wrapper closed as a concurrent duplicate is not", r.ledger.audits["EpsilonEridani.A"]["filed"] == 0)
+
+with tempfile.TemporaryDirectory() as tmp:
+    r = run_do_redteam(tmp, scope="EpsilonEridani.B", bubble=True)
+    check("a Bubble round runs", r.rc == 0 and r.seen["prompt"] is not None)
+    check(
+        "its prompt reads the roadmap where the sandbox mounts it",
+        "`/opt/roadmap/EpsilonEridaniRoadmaps/`" in r.seen["prompt"],
+    )
+    check(
+        "and names no commit for the wrapper to hold HEAD to: the sandbox clones for itself",
+        "EPSILONERIDANI_REDTEAM_SHA" not in r.seen["env"],
+    )
 
 with tempfile.TemporaryDirectory() as tmp:
     r = run_do_redteam(tmp, seed_audits=["EpsilonEridani.A", "EpsilonEridani.C"])

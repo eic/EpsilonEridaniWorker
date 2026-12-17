@@ -39,6 +39,8 @@ MARKER_RE = re.compile(r"<!--epsiloneridani-redteam:v1 (\{[^\n]*?\})-->")
 # already relies on (ensure_stuck_issue), and it does not depend on labels the filer may lack the
 # permission to apply.
 TITLE_PREFIX = "Semantics: "
+# The most issues one listing of the findings reads; gh-safe-issue-create uses the same number.
+LIST_LIMIT = 1000
 
 PROBES = (
     "unphysical-model-admitted",
@@ -75,12 +77,19 @@ def modules_in_scope(paths: list[str], scope: str = "") -> list[str]:
     `scope` is one dial with two uses: an exact module name pins the round to it, and a dotted prefix
     (`EpsilonEridani.QFT.Scattering.DIS`) confines the rotation to that subtree. Empty selects the whole
     library. A prefix matches whole name components only, so `EpsilonEridani.QFT.Jet` does not select
-    `EpsilonEridani.QFT.Jets.*`."""
+    `EpsilonEridani.QFT.Jets.*`.
+
+    A name can be both: `EpsilonEridani/QFT/Foo.lean` beside `EpsilonEridani/QFT/Foo/Basic.lean`. Then the
+    module wins, because a pin that the rotation can step off is not a pin. A trailing dot
+    (`EpsilonEridani.QFT.Foo.`) asks for the subtree instead, the module itself included."""
     mods = sorted({m for m in (module_of_path(p) for p in paths) if m})
-    scope = scope.strip().rstrip(".")
-    if not scope:
+    raw = scope.strip()
+    name = raw.rstrip(".")
+    if not name:
         return mods
-    return [m for m in mods if m == scope or m.startswith(scope + ".")]
+    if name in mods and not raw.endswith("."):
+        return [name]
+    return [m for m in mods if m == name or m.startswith(name + ".")]
 
 
 def scope() -> str:
@@ -237,10 +246,18 @@ def list_library(gh: GitHub, repo: str = EPSILONERIDANI, branch: str = "main") -
 
 
 def marker_issues(gh: GitHub, repo: str = EPSILONERIDANI) -> list[dict]:
-    """Every finding filed in `repo`, open or closed. Raises GitHubError on failure."""
-    return findings(
-        gh.issue_search(repo, f'in:title "{TITLE_PREFIX.strip()}"', ["number", "title", "state", "stateReason", "body"])
+    """Every finding filed in `repo`, open or closed. Raises GitHubError on failure, and when the
+    answer is as long as the listing may be: a full page is not known to be the whole list, and what
+    lies past its end could be the finding a human already refused."""
+    issues = gh.issue_search(
+        repo,
+        f'in:title "{TITLE_PREFIX.strip()}"',
+        ["number", "title", "state", "stateReason", "body"],
+        limit=LIST_LIMIT,
     )
+    if len(issues) >= LIST_LIMIT:
+        raise GitHubError(f"the list of findings in {repo} reached {LIST_LIMIT} issues and may be cut short")
+    return findings(issues)
 
 
 def survey_note(ledger: Ledger, now: float | None = None) -> tuple[bool, str, int]:

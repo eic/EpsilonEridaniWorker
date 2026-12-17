@@ -40,15 +40,15 @@ __KNOWN__
 1. Read `__MODULE__` in full. Unfold every physics-named definition it uses down to Mathlib, so you know what each one is, not what it is called.
 2. Read its consumers, its neighbouring `Witness`, `Counterexamples` and `Examples` modules, and the `README.md` of the roadmap area it serves.
 3. Run the probes. Keep the candidates that pass the list above.
-4. Confirm the commit: `git rev-parse HEAD`. If it is not `__SHA__`, `main` moved while the round was starting; use what `HEAD` reports wherever this prompt says `__SHA__`, including the marker.
-5. Write the exploits in `RedTeam/Exploit.lean` at the repository root. This is outside `EpsilonEridani/`, is not built by the lakefile, and must never be committed. Use a plain `import` of the modules you need. Put every exploit in `namespace RedTeam` as a named `theorem`, never an `example`: an anonymous statement's axioms cannot be printed. If a definition does not unfold for you because its module does not expose bodies, use its API lemmas; failing to unfold is not a finding.
+4. Confirm the commit: `git rev-parse HEAD`. If it is not `__SHA__`, `main` moved while the round was starting; use what `HEAD` reports wherever this prompt says `__SHA__`, including the marker. Never commit, and never move `HEAD`: a finding is accepted only against a merged commit.
+5. Write each finding's exploit in a file of its own under `RedTeam/` at the repository root, such as `RedTeam/Exploit.lean`. One file per finding: the issue shows that file whole, so it should hold that finding's exploit and nothing else. This is outside `EpsilonEridani/`, is not built by the lakefile, and must never be committed. Use a plain `import` of the modules you need. Put every exploit in `namespace RedTeam` as a named `theorem`, never an `example`: an anonymous statement's axioms cannot be printed. If a definition does not unfold for you because its module does not expose bodies, use its API lemmas; failing to unfold is not a finding.
 6. End the file with one `#print axioms RedTeam.<name>` line per theorem, then compile:
    ```
    lake exe cache get Mathlib Physlib TauCeti
    __BUILD__lake build __MODULE__
    __BUILD__lake env lean RedTeam/Exploit.lean
    ```
-   The exploit stands only if this exits clean, with no `sorry` warning and no axiom beyond `propext`, `Classical.choice`, `Quot.sound`. No `native_decide`, no `set_option`.__BUILD_NOTE__
+   The exploit stands only if this exits clean, with no `sorry` warning and no axiom beyond `propext`, `Classical.choice`, `Quot.sound`. No `native_decide`, no `set_option`. The `#print axioms` lines are for the reader; when you file, the wrapper has Lean report the axioms of every declaration in the file, whether or not you printed them.__BUILD_NOTE__
 
    While iterating, build only what the exploit imports (`__BUILD__lake build EpsilonEridani.Some.Module`) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before filing.
 7. Defend the code. For each exploit that compiled, write the strongest argument that the library is right and you are wrong, as its author would. If that argument holds, drop the candidate and record why in your report.
@@ -78,7 +78,7 @@ One issue per finding; one finding per declaration and probe; at most three issu
 **Exploit.** Compiles at `__SHA__`; axioms: <the `#print axioms` output>.
 
 ```lean
-<the minimised exploit, with its imports>
+<the exploit file, whole and unchanged: paste it, imports and `#print axioms` lines included>
 ```
 
 **Physics.** <What a correct treatment says, and the source.>
@@ -98,7 +98,15 @@ File it with the project's wrapper, and only the wrapper:
 ```
 "__BIN__/gh-safe-issue-create" --repo eic/EpsilonEridani --title "Semantics: <declaration>: <claim in under ten words>" --body-file <file> --exploit RedTeam/Exploit.lean
 ```
-Pass exactly those four flags. The wrapper recompiles the exploit against the checkout, and refuses if the library is not exactly as merged, if the marker is missing or names another module or commit, if the same `decl` and `probe` is already open or was closed as not planned, or if the module already carries three open findings at this commit. It prints the issue URL when it files. Do NOT run a raw `gh issue create`. If the wrapper refuses, fix the cause it names or drop the finding; do not work around it.
+Pass exactly those four flags, with `--exploit` naming that finding's file. The wrapper rebuilds the modules the exploit imports and recompiles it against the checkout. It refuses if:
+- the checkout is not at a merged commit, or anything tracked in it has changed, or anything was added to the library;
+- the marker is missing or names another module or commit;
+- no `lean` block in the body is the exploit file, whole and unchanged;
+- any declaration in the exploit depends on an axiom outside the three allowed;
+- the same `decl` and `probe` is already open or was closed as not planned;
+- the module already carries three open findings at this commit.
+
+It prints the issue URL when it files. If another audit filed the same finding at the same moment, the wrapper closes the later of the two and says so; do not file it again. Do NOT run a raw `gh issue create`. If the wrapper refuses, fix the cause it names or drop the finding; do not work around it.
 
 ## Hard rules
 - Change nothing. No commit, no branch, no push, no pull request, no edit under `EpsilonEridani/`, `scripts/`, `.github/`, the lakefile or the Lake pins. Delete `RedTeam/` before you finish.

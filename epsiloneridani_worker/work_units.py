@@ -1827,6 +1827,13 @@ def do_redteam(w, sv, c, opts, bubble) -> int | None:
     os.environ["EPSILONERIDANI_REDTEAM_REPO"] = EPSILONERIDANI
     os.environ["EPSILONERIDANI_REDTEAM_ASSIGNED"] = module
     os.environ["EPSILONERIDANI_REDTEAM_MAX_ISSUES"] = str(REDTEAM_MAX_ISSUES)
+    # The commit the wrapper will accept an exploit of. On the host the worker checks it out itself
+    # (below), so the wrapper can hold HEAD to it. Bubble clones main for itself, possibly a later
+    # commit, so there the variable stays unset and the wrapper asks GitHub whether HEAD is on main.
+    if bubble:
+        os.environ.pop("EPSILONERIDANI_REDTEAM_SHA", None)
+    else:
+        os.environ["EPSILONERIDANI_REDTEAM_SHA"] = sha
     known = [f for f in found if f["marker"].get("module") == module]
     log(f"→ REDTEAM module: {module} @ {sha[:12]}  ({len(modules)} in scope, {len(known)} finding(s) already filed)")
     # One render for both sandboxes: only where the roadmap and the wrappers are mounted differs.
@@ -1860,7 +1867,8 @@ def do_redteam(w, sv, c, opts, bubble) -> int | None:
     try:
         before = {f["number"] for f in found}
         new = [f for f in redteam.marker_issues(w.gh) if f["number"] not in before]
-        mine = [f for f in new if f["marker"].get("module") == module]
+        # Open ones only: of two findings filed at the same moment the wrapper closes the later.
+        mine = [f for f in new if f["marker"].get("module") == module and f["state"] == "open"]
         filed = len(mine)
         for f in mine:
             log(f"  redteam: filed #{f['number']}  https://github.com/{EPSILONERIDANI}/issues/{f['number']}")

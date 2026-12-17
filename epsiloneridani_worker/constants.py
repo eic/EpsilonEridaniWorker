@@ -333,7 +333,8 @@ SANDBOX_DEFAULT["progress"] = False
 REDTEAM_DAILY_CAP = int(os.environ.get("EPSILONERIDANI_REDTEAM_DAILY_CAP", "4"))
 # Open findings one module may carry at one commit, fleet-wide; gh-safe-issue-create enforces it.
 REDTEAM_MAX_ISSUES = int(os.environ.get("EPSILONERIDANI_REDTEAM_MAX_ISSUES", "3"))
-# A module name pins the audit to it; a dotted prefix confines the rotation to that subtree.
+# A module name pins the audit to it; a dotted prefix confines the rotation to that subtree. A name
+# that is both is the module; a trailing dot asks for the subtree.
 REDTEAM_MODULE_ENV = "EPSILONERIDANI_REDTEAM_MODULE"
 # How many claimed-elsewhere modules a round steps past before giving up.
 REDTEAM_CLAIM_TRIES = 5

@@ -200,17 +200,28 @@ EPSILONERIDANI_REDTEAM_MODULE=EpsilonEridani.QFT.Scattering.DIS epsiloneridani w
 - **The worker picks the module**, not the agent: one it has never audited, else
   the one it audited longest ago, stepping past any module another worker holds
   an `audit/<module>` claim on. `EPSILONERIDANI_REDTEAM_MODULE` pins one module,
-  or confines the rotation to a subtree when given a dotted prefix.
+  or confines the rotation to a subtree when given a dotted prefix. A name that
+  is both a module and a prefix (`Foo.lean` beside `Foo/`) means the module; end
+  it with a dot (`EpsilonEridani.QFT.Foo.`) for the subtree.
 - **A finding is a compiled exploit plus a physics claim.** The agent files
-  through `gh-safe-issue-create`, which recompiles the exploit against the
-  checkout and refuses unless the library is exactly as merged, every theorem's
-  axioms are printed and inside the project's allowlist, and the issue names the
-  assigned module and the checkout's commit. Whether the result is unphysical is
-  left to a human; that it is proved is not.
+  through `gh-safe-issue-create`, which rebuilds the modules the exploit imports,
+  recompiles it against the checkout, and refuses unless:
+  - the checkout is at a merged commit with nothing tracked changed and nothing
+    added to the library;
+  - the issue shows the exploit file itself, whole and unchanged;
+  - Lean reports, for every declaration the file adds, only axioms in the
+    project's allowlist (the file's own `#print axioms` lines are not trusted);
+  - the issue names the assigned module and the checkout's commit.
+
+  Whether the result is unphysical is left to a human; that it is proved is not.
+  The wrapper guards against an honest mistake. It is not a sandbox: an agent
+  with a shell in the checkout can defeat a check made from inside it.
 - **Findings are deduplicated by declaration and probe.** The wrapper refuses one
-  that is already open. Closing a finding as *not planned* is how a maintainer
-  says "this is not a finding": the wrapper will not file it again. Closing it as
-  completed leaves it free to be filed again if the code regresses.
+  that is already open. If two audits file the same finding at the same moment,
+  the later issue closes itself and names the earlier. Closing a finding as
+  *not planned* is how a maintainer says "this is not a finding": the wrapper
+  will not file it again. Closing it as completed leaves it free to be filed
+  again if the code regresses.
 - **It is bounded.** A worker starts at most `EPSILONERIDANI_REDTEAM_DAILY_CAP`
   audits per UTC day (default 4), and a module carries at most
   `EPSILONERIDANI_REDTEAM_MAX_ISSUES` open findings per commit (default 3).
