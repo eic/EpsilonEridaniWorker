@@ -290,8 +290,10 @@ Flags win over these. Most are tuning knobs with sane defaults.
 | `EPSILONERIDANI_CLAUDE_SPEND_JOURNAL` | set by the worker | The path of the account's `spend.jsonl`, given to the host review engine so it journals each Claude call. Not an operator setting. |
 | `EPSILONERIDANI_SALVAGE_DIR` | `<install>/state/salvage` | Where the unpushed work of interrupted PR rounds is kept for the PR's next round (see [README: interrupted rounds](../README.md#interrupted-rounds)). Shared by every worker of the install. |
 | `EPSILONERIDANI_CLAUDE_CREDIT_GUARD_PCT` | `75` | While the account has usage credits enabled, a window at or above this percentage blocks launches until it resets (see [usage credits](quota.md#usage-credits)). |
+| `EPSILONERIDANI_CLAUDE_CREDIT_STOP_PCT` | `97` | While the account has usage credits enabled, a running Claude agent or review round is stopped once a window reaches this percentage (see [usage credits](quota.md#usage-credits)). |
+| `EPSILONERIDANI_CLAUDE_CREDIT_STOP_POLL_S` | `15` | How often a running round re-reads the account's spend journal for the credit stop. |
 | `EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR` | `<install>/state/claude-accounts` | Where workers keep quota state shared per Claude account (usage reading, its lock, bootstrap reservation) when their login names the account. Workers on separate logins for one account share it. |
-| `EPSILONERIDANI_CLAUDE_ALLOW_CREDITS` | _(unset)_ | `1` lets workers launch near a plan limit even with usage credits enabled, i.e. spend credits; turns the credit guard off. |
+| `EPSILONERIDANI_CLAUDE_ALLOW_CREDITS` | _(unset)_ | `1` lets workers launch near a plan limit even with usage credits enabled, i.e. spend credits; turns the credit guard and the credit stop off. |
 | `EPSILONERIDANI_ROUND_TIMEOUT` | `5400` | Hard cap per round (seconds). |
 | `EPSILONERIDANI_MAX_OPEN_PRS` | `8` | Open PRs in the selected roadmap scope at which authoring stops (see [roadmap backpressure](#roadmap-backpressure)). |
 | `EPSILONERIDANI_GRACEFUL_RESTART_TIMEOUT` | `ROUND_TIMEOUT` + 600 | Seconds a graceful restart (a changed definition, `workers restart --after-round`) waits for the worker to stop between rounds before stopping it outright. |

@@ -35,6 +35,7 @@ from .agents import (
     run_in_bubble,
     run_to_logfile,
     take_last_agent_infra_failure,
+    take_last_credit_stop,
     validate_kiro_model_access,
     wrapper_bin,
 )
@@ -934,6 +935,13 @@ def _review_engine_env(w) -> dict[str, str] | None:
     return {**os.environ, CLAUDE_SPEND_JOURNAL_ENV: str(path)}
 
 
+def _credit_home(w, reviewers: str) -> Path | None:
+    """The home whose Claude account a host review round spends from, for the credit stop; None when
+    the round uses no Claude reviewer."""
+    home = getattr(getattr(w, "cfg", None), "home", None)
+    return Path(home) if home is not None and "claude" in (reviewers or "") else None
+
+
 def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool) -> int:
     pr, head = c.pr, c.head
     reviewers = opts.work_model
@@ -984,8 +992,15 @@ def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool
                 logf,
                 f"review #{pr}",
                 env=_review_engine_env(w),
+                credit_home=_credit_home(w, reviewers),
             )
         log(f"  review #{pr}: engine rc={rc}")
+        stopped = take_last_credit_stop()
+        if stopped:
+            # Stopped near a plan limit so it would not run on into usage credits (quota.CreditStop).
+            # The window, not the PR, ended it: charge nothing, and let the loop wait for the reset.
+            w.rs.bust(pr)
+            raise NoProgress(f"review #{pr}: {stopped} — not charged to the PR")
         if rc == 0 and _round_reviewed_nothing(w.cfg.store_dir, pr, head, started):
             # Exit 0, but no rubric got an answer from the model: a provider outage the engine did not
             # recognise as one. Whatever it posted is a scoreboard of errors, not a review. Treat it like
@@ -1153,6 +1168,14 @@ def _refund_infra_failure(w, c, label: str, charged: tuple[str, ...]) -> None:
     backstop indefinitely by moving the head. The counters live in the worker's own state, so this is
     per worker rather than fleet-wide; a fleet-wide bound would need shared state it does not have.
     """
+    stopped = take_last_credit_stop()
+    if stopped:
+        # The credit stop ended it near a plan limit (quota.CreditStop). The window ran out, not the PR's
+        # chances, and the unpushed work is salvaged for the PR's next round: hand every counter back.
+        for key in charged:
+            w.counters.write(key, max(0, w.counters.read(key) - 1))
+        log(f"  {label} #{c.pr}: {stopped}; the attempt is not charged and its work is kept for the next round")
+        raise NoProgress(f"{label} #{c.pr}: {stopped} — not charged to the PR")
     reason = take_last_agent_infra_failure()
     if not reason:
         return
