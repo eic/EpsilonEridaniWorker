@@ -6,14 +6,17 @@ whatever the rounds already running spend after it closes. On 2026-12-23 one acc
 from 80% to 100% in about twenty minutes, and on into credits, after one worker launched on a 26-minute-old
 cached reading of 80% while the spend journal had said 100% for six minutes. Pinned:
 
-  1. A permissive endpoint verdict gives way to a NEWER spend-journal reading (the guard then sees the
-     journal's figure); an older journal reading does not override it.
-  2. CreditStop is inert unless the account spends credits and the operator has not allowed that.
+  1. A permissive endpoint verdict gives way to a NEWER spend-journal reading, window by window (the
+     guard then sees the journal's figure); an older journal reading does not override it.
+  2. CreditStop is inert unless the account spends credits and the operator has not allowed that, and
+     a malformed usage file leaves it inert rather than raising.
   3. CreditStop stops on the run's own live rate-limit readings at CLAUDE_CREDIT_STOP_PCT, and on the
-     account's journal (a sibling's spend); a window that has already reset says nothing.
-  4. CreditWatch stops the whole process tree, and only when the stop says so.
+     account's journal (a sibling's spend); a window that has already reset says nothing, and the
+     overall weekly says nothing to a worker with a scoped weekly cap or none.
+  4. CreditWatch stops the whole process tree, and only when the stop says so; the SIGTERM grace covers
+     every process in the tree, not just the root.
   5. An agent run whose live rate-limit events cross the line is stopped and reports why; so is a
-     review-engine run (run_to_logfile) through the account journal.
+     review-engine run (run_to_logfile) through the account journal. A stopped run never reports 0.
 
 Exit 0 = all assertions hold; 1 = a mismatch.
 """
@@ -155,6 +158,19 @@ try:
     check("a newer journal reading under the guard still authorizes", prov.available, True)
     check("...on its own figure", round(next(w.used for w in prov.windows if w.name == "session")), 15)
 
+    reset_state()
+    seed(10, 10)
+    t1 = time.time()
+    write_journal(
+        {"rate_limits": {"seven_day": {"utilization": 0.10, "resetsAt": week_reset, "seen": t1 - 60}}},
+        {"rate_limits": {"five_hour": {"utilization": 0.99, "resetsAt": five_reset, "seen": t1 + 0.001}}},
+    )
+    time.sleep(0.01)
+    prov, _ = q._claude_pass("fp", "tok", refresh=False)
+    check("per window: a newer session reading counts though the weekly one is older", prov.available, False)
+    check("...the session is the journal's", round(next(w.used for w in prov.windows if w.name == "session")), 99)
+    check("...the weekly stays the endpoint's", round(next(w.used for w in prov.windows if w.name == "weekly")), 10)
+
     print("2) CreditStop is inert unless credits would be spent")
     reset_state()
     seed(10, 10, credits=False)
@@ -167,6 +183,16 @@ try:
     check("credits allowed by the operator: inert", quota.CreditStop(home).enabled, False)
     os.environ.pop("EPSILONERIDANI_CLAUDE_ALLOW_CREDITS")
     check("no home: inert", quota.CreditStop(None).enabled, False)
+    template_file = q._shared_usage_paths()[0].with_name(quota.CLAUDE_USAGE_TEMPLATE_FILE)
+    for junk in ("[1, 2]", '"text"', "7"):
+        reset_state()
+        template_file.parent.mkdir(parents=True, exist_ok=True)
+        template_file.write_text(junk)
+        try:
+            enabled = quota.CreditStop(home).enabled
+        except Exception as e:  # noqa: BLE001 - the point is that nothing escapes
+            enabled = repr(e)
+        check(f"a usage file holding {junk}: inert, no exception", enabled, False)
 
     print("3) live and journal readings")
     reset_state()
@@ -190,6 +216,14 @@ try:
     check("...not once that window has reset", stop.reason({}, now=t), None)
     write_journal(line(t - 600, 0.98, 0.2), line(t - 60, 0.50, 0.2))
     check("...the newest reading per window counts", stop.reason({}, now=t), None)
+    for knob, value in (("EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE", "Fable"), ("EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP", "1")):
+        os.environ[knob] = value
+        scoped = quota.CreditStop(home)
+        write_journal(line(t - 60, 0.50, 0.99))
+        check(f"{knob}: the overall weekly does not stop it (live)", scoped.reason(live(0.5, 0.99), now=t), None)
+        check(f"{knob}: ...nor through the journal", scoped.reason({}, now=t), None)
+        check(f"{knob}: the session still does", "five_hour" in (scoped.reason(live(0.98), now=t) or ""), True)
+        os.environ.pop(knob)
 
     print("4) CreditWatch stops the whole tree, and only when told")
 
@@ -211,6 +245,26 @@ try:
     check("...says why", watch.reason, "over the line")
     time.sleep(0.2)
     check("...and the child is gone too", alive(child), False)
+    proc.stdout.close()
+
+    marker = root / "child-cleaned-up"
+    child_py = root / "slow-cleanup.py"
+    child_py.write_text(
+        "import signal, sys, time\n"
+        "def bye(*_):\n"
+        "    time.sleep(1.0)\n"
+        f"    open({str(marker)!r}, 'w').write('ok')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, bye)\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    proc = subprocess.Popen(
+        ["sh", "-c", f"{sys.executable} {child_py} & wait"], stdout=subprocess.PIPE, text=True
+    )  # the shell exits at once on SIGTERM; its child takes a second to clean up
+    proc.stdout.readline()
+    agents.terminate_tree(proc, grace=10)
+    check("the grace covers the whole tree: the child finished its cleanup", marker.exists(), True)
     proc.stdout.close()
 
     proc = subprocess.Popen(["sh", "-c", "sleep 0.5"])
@@ -242,11 +296,29 @@ try:
     check("...and says why", "five_hour at 98%" in (agents.take_last_credit_stop() or ""), True)
     check("...once", agents.take_last_credit_stop(), None)
 
+    polite = root / "polite-claude.py"
+    polite.write_text(
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+        f"print({json.dumps(json.dumps(event))}, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    rc = agents.run_agent_proc(
+        [sys.executable, str(polite)], env=env, logdir=root / "logs", label="agent-claude", provider="claude"
+    )
+    check("an agent that exits 0 on SIGTERM still reports the stop as non-zero", rc, agents.CREDIT_STOP_RC)
+    agents.take_last_credit_stop()
+
     write_journal(line(time.time() - 30, 0.985, 0.2))
     t0 = time.time()
     rc = agents.run_to_logfile(["sleep", "60"], root / "logs" / "review.log", "review #1", credit_home=home)
     check("the review run is stopped through the journal", (rc != 0, time.time() - t0 < 20), (True, True))
     check("...and says why", "five_hour at 98%" in (agents.take_last_credit_stop() or ""), True)
+    rc = agents.run_to_logfile(
+        ["sh", "-c", "trap 'exit 0' TERM; sleep 60 & wait"], root / "logs" / "review.log", "review #1", credit_home=home
+    )
+    check("a review that exits 0 on SIGTERM still reports the stop as non-zero", rc, agents.CREDIT_STOP_RC)
+    agents.take_last_credit_stop()
     rc = agents.run_to_logfile(["true"], root / "logs" / "review.log", "review #1")
     check("without credit_home nothing watches", (rc, agents.take_last_credit_stop()), (0, None))
 

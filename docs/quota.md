@@ -260,10 +260,12 @@ reading from 3 min ago (five_hour 41%, seven_day 22%)`.
 **A newer journal reading outranks a permissive endpoint reading.** A usage reading
 can be served from the cache for up to an hour (within the stale gate), while the
 account's rounds keep spending. When the endpoint's verdict would let a round launch
-but the journal holds a reading taken after it, the worker paces on the journal
-instead: `claude quota: the spend journal is newer than the usage reading from 26
-min ago; pacing on …`. Usage only rises inside a window, so the newer reading is the
-better one, and the credit guard below sees it.
+but the journal holds a reading taken after it, the worker paces on the journal's
+figure for that window instead, window by window (paced as of the endpoint
+reading's moment, the oldest of the figures): `claude quota: the spend journal is
+newer than the usage reading from 26 min ago; pacing on its five_hour 100%`. Usage
+only rises inside a window, so the newer reading is the better one, and the credit
+guard below sees it.
 
 ## Usage credits
 
@@ -291,12 +293,14 @@ says so first: the run's own rate-limit events (live, with every response) or th
 account's [spend journal](#the-spend-journal), re-read every
 `$EPSILONERIDANI_CLAUDE_CREDIT_STOP_POLL_S` seconds (default 15), which sees what
 the account's other workers and review rounds spend. The round's process tree is
-sent SIGTERM (SIGKILL after 30 s), the stop is logged (`… five_hour at 97% is at or
+sent SIGTERM (whatever is still running after 30 s gets SIGKILL), the stop is logged (`… five_hour at 97% is at or
 above 97% …; stopping the round so it does not run on into credits`), the attempt
 is not charged to the PR, and an interrupted PR round's unpushed work is kept for
 the PR's next round (see [README: interrupted rounds](../README.md#interrupted-rounds)).
-A reading whose window has already reset is ignored. The stop acts only when the
-account's last real usage payload says credits are enabled.
+A reading whose window has already reset is ignored, and so is the overall weekly
+for a worker with a model-scoped weekly cap or `--claude-no-weekly-cap`. A stopped
+round never counts as finished, even if its process exited 0 on SIGTERM. The stop
+acts only when the account's last real usage payload says credits are enabled.
 
 With the stop in place the guard can sit much closer to the limit (say 90%) and the
 account's windows are spent nearly to the end. A response already in flight when

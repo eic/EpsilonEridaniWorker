@@ -1079,21 +1079,60 @@ def _descendants(pid: int) -> list[int]:
     return out
 
 
+def _pid_alive(pid: int) -> bool:
+    """Whether `pid` still runs: it exists and is not a zombie (one that exited but was not yet reaped
+    holds nothing and needs no signal)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, but not ours to signal
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return f.read().decode("utf-8", "replace").rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
 def terminate_tree(proc: subprocess.Popen, grace: float = 30.0) -> None:
     """SIGTERM a subprocess and everything it started, then SIGKILL whatever is left after `grace`.
     The worker's rounds share one process group with these subprocesses (see round.spawn_round), so the
-    tree is walked rather than the group signalled."""
-    pids = [proc.pid, *_descendants(proc.pid)]
-    for pid in pids:
+    tree is walked rather than the group signalled.
+
+    The grace covers the whole tree, not just the root: a launcher that exits at once on SIGTERM must
+    not cut short its children's own cleanup (an agent saving its session, the review engine removing
+    its workspace). Descendants are tracked by pid, so one reparented when its parent exits is still
+    waited for, and the tree is re-walked while the root lives, for anything started meanwhile."""
+    tracked: set[int] = {proc.pid, *_descendants(proc.pid)}
+    for pid in tracked:
         with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGTERM)
-    try:
-        proc.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        pass
-    for pid in [proc.pid, *_descendants(proc.pid), *pids]:
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        if proc.poll() is None:
+            fresh = set(_descendants(proc.pid)) - tracked
+            for pid in fresh:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+            tracked |= fresh
+        if proc.poll() is not None and not any(_pid_alive(pid) for pid in tracked - {proc.pid}):
+            return
+        time.sleep(0.2)
+    survivors = {pid for pid in tracked | set(_descendants(proc.pid)) if pid != proc.pid and _pid_alive(pid)}
+    if proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+    for pid in survivors:
         with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+
+
+# The exit status a credit-stopped run reports when its process exited 0 on SIGTERM: a stopped round
+# never counts as finished (128 + SIGTERM, as a shell reports a TERM-killed child).
+CREDIT_STOP_RC = 128 + signal.SIGTERM
 
 
 class CreditWatch:
@@ -1216,6 +1255,9 @@ def run_agent_proc(
         tail.extend(rendered.splitlines())
 
     def run_rendered(destination) -> int:
+        global _LAST_CREDIT_STOP
+        # Before the agent starts: nothing here may fail with it running outside the cleanup below.
+        stop = CreditStop(_agent_home(env)) if provider == "claude" else None
         proc = subprocess.Popen(
             argv,
             cwd=cwds,
@@ -1228,8 +1270,6 @@ def run_agent_proc(
             bufsize=1,
         )
         assert proc.stdout is not None
-        global _LAST_CREDIT_STOP
-        stop = CreditStop(_agent_home(env)) if provider == "claude" else None
         watch = CreditWatch(proc, stop, label, live=lambda: renderer.rate_limits) if stop is not None else None
         try:
             with watch if watch is not None else contextlib.nullcontext():
@@ -1245,6 +1285,9 @@ def run_agent_proc(
             proc.stdout.close()
         rc = proc.wait()
         if watch is not None and watch.reason:
+            # Whatever the agent did on SIGTERM, the round did not finish: a 0 here would skip the refund
+            # and tell salvage there is nothing to keep.
+            rc = rc or CREDIT_STOP_RC
             _LAST_CREDIT_STOP = watch.reason
             write_rendered(destination, f"[stopped] {watch.reason}\n")
         if provider in {"codex", "claude"} and not renderer.active:
@@ -1336,6 +1379,7 @@ def run_to_logfile(
                 raise
         if watch.reason:
             _LAST_CREDIT_STOP = watch.reason
+            rc = rc or CREDIT_STOP_RC  # a stopped review never counts as posted
         return rc
 
     if os.environ.get("EPSILONERIDANI_STREAM"):
