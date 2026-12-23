@@ -10,9 +10,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, replace
@@ -39,6 +41,7 @@ from .constants import (
 from .github import me
 from .paths import HERE
 from .quota import (
+    CreditStop,
     Quota,
     _claude_keychain_creds_interactive,
     _read_json_file,
@@ -1036,6 +1039,140 @@ def classify_agent_failure(text: str) -> str | None:
 # and it keeps run_agent_proc's `-> int` contract intact for its several callers. Written on every
 # non-zero exit, including the bubble path, which funnels through the same function.
 _LAST_AGENT_FAILURE: str | None = None
+# Why the most recent Claude subprocess was stopped by the credit stop (see quota.CreditStop), or None.
+# Same lifetime as _LAST_AGENT_FAILURE; read and cleared by take_last_credit_stop.
+_LAST_CREDIT_STOP: str | None = None
+
+
+def take_last_credit_stop() -> str | None:
+    """Why the last agent or review subprocess was stopped near a limit so as not to spend usage
+    credits, or None. Reads AND CLEARS, like take_last_agent_infra_failure."""
+    global _LAST_CREDIT_STOP
+    reason, _LAST_CREDIT_STOP = _LAST_CREDIT_STOP, None
+    return reason
+
+
+def _descendants(pid: int) -> list[int]:
+    """Every live descendant of `pid`, children first, from /proc (Linux). Empty where /proc is not
+    readable, and then only `pid` itself is signalled."""
+    children: dict[int, list[int]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as f:
+                stat = f.read().decode("utf-8", "replace")
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(name))
+    out: list[int] = []
+    todo = list(children.get(pid, []))
+    while todo:
+        child = todo.pop()
+        out.append(child)
+        todo.extend(children.get(child, []))
+    return out
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether `pid` still runs: it exists and is not a zombie (one that exited but was not yet reaped
+    holds nothing and needs no signal)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, but not ours to signal
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return f.read().decode("utf-8", "replace").rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def terminate_tree(proc: subprocess.Popen, grace: float = 30.0) -> None:
+    """SIGTERM a subprocess and everything it started, then SIGKILL whatever is left after `grace`.
+    The worker's rounds share one process group with these subprocesses (see round.spawn_round), so the
+    tree is walked rather than the group signalled.
+
+    The grace covers the whole tree, not just the root: a launcher that exits at once on SIGTERM must
+    not cut short its children's own cleanup (an agent saving its session, the review engine removing
+    its workspace). Descendants are tracked by pid, so one reparented when its parent exits is still
+    waited for, and the tree is re-walked while the root lives, for anything started meanwhile."""
+    tracked: set[int] = {proc.pid, *_descendants(proc.pid)}
+    for pid in tracked:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        if proc.poll() is None:
+            fresh = set(_descendants(proc.pid)) - tracked
+            for pid in fresh:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+            tracked |= fresh
+        if proc.poll() is not None and not any(_pid_alive(pid) for pid in tracked - {proc.pid}):
+            return
+        time.sleep(0.2)
+    survivors = {pid for pid in tracked | set(_descendants(proc.pid)) if pid != proc.pid and _pid_alive(pid)}
+    if proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+    for pid in survivors:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+
+
+# The exit status a credit-stopped run reports when its process exited 0 on SIGTERM: a stopped round
+# never counts as finished (128 + SIGTERM, as a shell reports a TERM-killed child).
+CREDIT_STOP_RC = 128 + signal.SIGTERM
+
+
+class CreditWatch:
+    """Watch a running Claude subprocess with a quota.CreditStop, from a background thread, and stop it
+    (terminate_tree) once the stop says so. `live` returns the run's latest rate-limit readings, when
+    its transcript is being parsed. Use as a context manager around the wait for the process; afterwards
+    `reason` says why it was stopped, or None when it was not."""
+
+    TICK_S = 5.0
+
+    def __init__(self, proc: subprocess.Popen, stop: CreditStop, label: str, live=None):
+        self.proc, self.stop, self.label, self.live = proc, stop, label, live
+        self.reason: str | None = None
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=f"credit-watch-{label}", daemon=True)
+
+    def __enter__(self) -> CreditWatch:
+        if self.stop.enabled:
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._done.set()
+        if self._thread.is_alive():
+            self._thread.join()
+
+    def _run(self) -> None:
+        while not self._done.wait(self.TICK_S):
+            if self.proc.poll() is not None:
+                return
+            try:
+                live = dict(self.live()) if self.live is not None else None
+            except RuntimeError:  # the transcript thread updated it mid-copy; next tick
+                continue
+            reason = self.stop.reason(live)
+            if reason:
+                self.reason = reason
+                log(f"{self.label}: {reason}")
+                terminate_tree(self.proc)
+                return
 
 
 def take_last_agent_infra_failure() -> str | None:
@@ -1077,6 +1214,11 @@ def journal_claude_run(
     record_claude_spend(home or Path(os.environ.get("HOME", os.path.expanduser("~"))), entry)
 
 
+def _agent_home(env: dict | None) -> Path:
+    """The agent's HOME (as Quota's cfg.home is), which names its Claude account."""
+    return Path((env or {}).get("HOME") or os.environ.get("HOME") or os.path.expanduser("~"))
+
+
 def run_agent_proc(
     argv: list[str],
     *,
@@ -1092,8 +1234,9 @@ def run_agent_proc(
     the identical content to the terminal instead. On a non-zero exit we always tail the logfile so
     failures aren't silent.
     """
-    global _LAST_AGENT_FAILURE
+    global _LAST_AGENT_FAILURE, _LAST_CREDIT_STOP
     _LAST_AGENT_FAILURE = None
+    _LAST_CREDIT_STOP = None
     cwds = str(cwd) if cwd is not None else None
     # Every supported agent receives its prompt in argv. Close stdin explicitly: Bubble reaches the
     # agent through a non-PTY SSH channel, so an inherited terminal becomes a non-TTY stream there;
@@ -1112,6 +1255,9 @@ def run_agent_proc(
         tail.extend(rendered.splitlines())
 
     def run_rendered(destination) -> int:
+        global _LAST_CREDIT_STOP
+        # Before the agent starts: nothing here may fail with it running outside the cleanup below.
+        stop = CreditStop(_agent_home(env)) if provider == "claude" else None
         proc = subprocess.Popen(
             argv,
             cwd=cwds,
@@ -1124,11 +1270,13 @@ def run_agent_proc(
             bufsize=1,
         )
         assert proc.stdout is not None
+        watch = CreditWatch(proc, stop, label, live=lambda: renderer.rate_limits) if stop is not None else None
         try:
-            for line in proc.stdout:
-                rendered = renderer.render_line(line)
-                if rendered:
-                    write_rendered(destination, rendered)
+            with watch if watch is not None else contextlib.nullcontext():
+                for line in proc.stdout:
+                    rendered = renderer.render_line(line)
+                    if rendered:
+                        write_rendered(destination, rendered)
         except BaseException:
             proc.kill()
             proc.wait()
@@ -1136,6 +1284,12 @@ def run_agent_proc(
         finally:
             proc.stdout.close()
         rc = proc.wait()
+        if watch is not None and watch.reason:
+            # Whatever the agent did on SIGTERM, the round did not finish: a 0 here would skip the refund
+            # and tell salvage there is nothing to keep.
+            rc = rc or CREDIT_STOP_RC
+            _LAST_CREDIT_STOP = watch.reason
+            write_rendered(destination, f"[stopped] {watch.reason}\n")
         if provider in {"codex", "claude"} and not renderer.active:
             write_rendered(destination, f"[warning] no structured {provider} events were recognized\n")
         return rc
@@ -1162,12 +1316,11 @@ def run_agent_proc(
             if provider == "claude":
                 # The agent's HOME (as Quota's cfg.home is), but the worker's own $CLAUDE_CONFIG_DIR:
                 # a Bubble run points the agent's at a temporary seed that is deleted afterwards.
-                home = Path(env.get("HOME") or os.environ.get("HOME") or os.path.expanduser("~"))
-                journal_claude_run(renderer, label=label, rc=rc, started=started, home=home)
+                journal_claude_run(renderer, label=label, rc=rc, started=started, home=_agent_home(env))
 
     if os.environ.get("EPSILONERIDANI_STREAM"):
         rc = run_journaled(sys.stdout)
-        if rc != 0:
+        if rc != 0 and not _LAST_CREDIT_STOP:
             _LAST_AGENT_FAILURE = classify_rendered_failure()
             report_failure(f"{label.removeprefix('agent-')} agent exited with status {rc}", code=rc)
         return rc
@@ -1176,6 +1329,8 @@ def run_agent_proc(
     log(f"{label}: output → {logf}  (run with --stream to watch live)")
     with open(logf, "a", encoding="utf-8", errors="replace") as f:
         rc = run_journaled(f)
+    if rc != 0 and _LAST_CREDIT_STOP:
+        return rc  # the watch logged why; an interruption, not the agent's failure
     if rc != 0:
         log(f"{label}: exited {rc}; last lines of {logf.name}:")
         for line in tail:
@@ -1189,19 +1344,52 @@ def run_agent_proc(
     return rc
 
 
-def run_to_logfile(argv: list[str], logf: Path, label: str, *, env: dict[str, str] | None = None) -> int:
+def run_to_logfile(
+    argv: list[str],
+    logf: Path,
+    label: str,
+    *,
+    env: dict[str, str] | None = None,
+    credit_home: Path | None = None,
+) -> int:
     """Run a subprocess with stdout+stderr redirected to logf, keeping the worker's MAIN log clean. Used
     for the review engine, which prints a lot (git clones, the full scoreboard dump, per-rubric lines) —
     detail that belongs in a subsidiary per-review log, not the orchestration stream. EPSILONERIDANI_STREAM=1
     streams to the terminal instead. Tails logf to the main log on a non-zero exit so failures aren't
     silent. The caller logs a one-line pointer to logf so the detail is discoverable. `env` replaces the
-    child's environment when given (None inherits the worker's)."""
+    child's environment when given (None inherits the worker's).
+
+    With `credit_home`, the run is watched by a quota.CreditStop for that home's Claude account, through
+    the account's spend journal (the review engine journals each Claude call), and stopped near a limit
+    while the account would spend usage credits past it; take_last_credit_stop then says why."""
+    global _LAST_CREDIT_STOP
+    _LAST_CREDIT_STOP = None
+    stop = CreditStop(credit_home) if credit_home is not None else None
+
+    def run(**kw) -> int:
+        global _LAST_CREDIT_STOP
+        if stop is None or not stop.enabled:
+            return subprocess.run(argv, env=env, **kw).returncode
+        with subprocess.Popen(argv, env=env, **kw) as proc:  # like subprocess.run: killed if we are interrupted
+            try:
+                with CreditWatch(proc, stop, label) as watch:
+                    rc = proc.wait()
+            except BaseException:
+                proc.kill()
+                raise
+        if watch.reason:
+            _LAST_CREDIT_STOP = watch.reason
+            rc = rc or CREDIT_STOP_RC  # a stopped review never counts as posted
+        return rc
+
     if os.environ.get("EPSILONERIDANI_STREAM"):
-        return subprocess.run(argv, env=env).returncode
+        return run()
     logf.parent.mkdir(parents=True, exist_ok=True)
     log(f"  {label}: engine output → {logf}  (run with --stream to watch live)")
     with open(logf, "ab") as f:
-        rc = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT, env=env).returncode
+        rc = run(stdout=f, stderr=subprocess.STDOUT)
+    if rc != 0 and _LAST_CREDIT_STOP:
+        return rc  # the watch logged why; the engine's tail is the interruption, not a failure
     if rc != 0:
         log(f"{label}: exited {rc}; last lines of {logf.name}:")
         tail: list[str] = []

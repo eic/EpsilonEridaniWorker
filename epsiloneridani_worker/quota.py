@@ -146,6 +146,17 @@ CLAUDE_STALE_GATE_S = int(os.environ.get("EPSILONERIDANI_CLAUDE_STALE_GATE_S", "
 # the guard off.
 CLAUDE_CREDIT_GUARD_PCT = float(os.environ.get("EPSILONERIDANI_CLAUDE_CREDIT_GUARD_PCT", "75"))
 
+# The guard above acts only at launch, so its margin has to cover whatever the rounds already running
+# spend after it closes: on 2026-12-23 three workers took one account's session from 80% to 100% in
+# about twenty minutes, and on into credits. The credit STOP acts during a round instead: while the
+# account spends credits past its limits, a round is stopped (its unpushed work is salvaged for the
+# PR's next round) once a window it spends from reaches this percentage, as reported live by the run's
+# own rate-limit events or by the account's spend journal (see CreditStop). With it in place the
+# guard can sit much closer to the limit. EPSILONERIDANI_CLAUDE_ALLOW_CREDITS=1 turns it off too.
+CLAUDE_CREDIT_STOP_PCT = float(os.environ.get("EPSILONERIDANI_CLAUDE_CREDIT_STOP_PCT", "97"))
+# How often a running round re-reads the account's spend journal for the credit stop.
+CLAUDE_CREDIT_STOP_POLL_S = float(os.environ.get("EPSILONERIDANI_CLAUDE_CREDIT_STOP_POLL_S", "15"))
+
 
 def _credits_allowed() -> bool:
     return os.environ.get("EPSILONERIDANI_CLAUDE_ALLOW_CREDITS", "").strip().lower() in ("1", "true", "yes")
@@ -1110,18 +1121,17 @@ def claude_spend_journal(home: Path) -> Path:
     return claude_quota_dir(home) / CLAUDE_SPEND_JOURNAL_FILE
 
 
-def _journal_windows(path: Path, now: float, max_age: float) -> tuple[dict[str, tuple[float, float]], float] | None:
-    """The journal's newest reading for each window the pacer gates on, as {payload key: (used %,
-    resets_at)}, with the instant they describe: the OLDEST of their `seen` stamps, so the pair is never
-    dated later than either half. None unless every gated window has a well-formed reading no older
-    than `max_age` whose reset is still ahead.
+def _journal_wanted() -> tuple[str, ...]:
+    """The windows the pacer gates on that the journal's rate-limit headers can describe."""
+    return ("session",) if _claude_no_weekly_cap() else ("session", "weekly")
+
+
+def _journal_newest(path: Path, now: float, wanted: tuple[str, ...]) -> dict[str, tuple[float, float, float]]:
+    """The journal's newest well-formed reading per window in `wanted` ("session", "weekly"), as
+    {window: (seen, used %, resets_at)}, of any age; a window with none is absent.
 
     Lines may arrive out of order (concurrent workers append when their runs END), so the newest reading
-    per window is chosen by its own `seen`, not by its position. A model-scoped weekly cap
-    (EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE) has no counterpart in the headers, so it never reads from here."""
-    if _claude_weekly_scope() is not None:
-        return None
-    wanted = ("session",) if _claude_no_weekly_cap() else ("session", "weekly")
+    per window is chosen by its own `seen`, not by its position."""
     try:
         with path.open("rb") as f:
             f.seek(0, os.SEEK_END)
@@ -1129,8 +1139,8 @@ def _journal_windows(path: Path, now: float, max_age: float) -> tuple[dict[str, 
             f.seek(max(0, size - CLAUDE_JOURNAL_TAIL_BYTES))
             tail = f.read().decode("utf-8", "replace").splitlines()
     except OSError:
-        return None
-    best: dict[str, tuple[float, float, float]] = {}  # window -> (seen, used %, resets_at)
+        return {}
+    best: dict[str, tuple[float, float, float]] = {}
     for line in tail:
         try:
             entry = json.loads(line)
@@ -1150,6 +1160,21 @@ def _journal_windows(path: Path, now: float, max_age: float) -> tuple[dict[str, 
                 continue  # utilization is a fraction; a reading from the future describes nothing
             if window not in best or seen > best[window][0]:
                 best[window] = (float(seen), float(used) * 100, float(resets))
+    return best
+
+
+def _journal_windows(path: Path, now: float, max_age: float) -> tuple[dict[str, tuple[float, float]], float] | None:
+    """The journal's newest reading for each window the pacer gates on, as {payload key: (used %,
+    resets_at)}, with the instant they describe: the OLDEST of their `seen` stamps, so the pair is never
+    dated later than either half. None unless every gated window has a well-formed reading no older
+    than `max_age` whose reset is still ahead.
+
+    A model-scoped weekly cap (EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE) has no counterpart in the headers,
+    so it never reads from here."""
+    if _claude_weekly_scope() is not None:
+        return None
+    wanted = _journal_wanted()
+    best = _journal_newest(path, now, wanted)
     if set(best) != set(wanted):
         return None
     at = min(seen for seen, _u, _r in best.values())
@@ -1170,6 +1195,97 @@ def _journal_payload(template: dict, windows: dict[str, tuple[float, float]]) ->
             "resets_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(resets)),
         }
     return payload
+
+
+def account_spends_credits(home: Path) -> bool:
+    """Whether the Claude account behind `home` spends usage credits past its plan limits, by its last
+    real usage payload (the account's template or shared reading, whichever is newer). False when no
+    payload says so: the credit stop that asks this ends work in progress, so unlike the launch guard
+    it acts only on a positive answer."""
+    try:
+        d = claude_quota_dir(home)
+    except Exception:  # an unreadable login must leave the stop inert, never fail the round
+        return False
+    best: tuple[float, dict] | None = None
+    for name in (CLAUDE_USAGE_TEMPLATE_FILE, CLAUDE_USAGE_SHARED_FILE):
+        entry = _read_json_file(d / name)
+        if not isinstance(entry, dict):
+            continue  # missing, or not the object a usage entry is
+        if isinstance(entry.get("payload"), dict) and _finite_num(entry.get("fetched_at")):
+            if best is None or entry["fetched_at"] > best[0]:
+                best = (entry["fetched_at"], entry["payload"])
+    return best is not None and _extra_usage_enabled(best[1])
+
+
+class CreditStop:
+    """Decides when a Claude round already running must stop so it does not run on into usage credits.
+
+    Inert (`reason` always None) unless the account spends credits past its limits and the operator has
+    not allowed that (EPSILONERIDANI_CLAUDE_ALLOW_CREDITS). Otherwise a round stops once its session or
+    weekly window reaches CLAUDE_CREDIT_STOP_PCT, by whichever says so first:
+
+      - the run's own rate-limit events (`live`: an AgentTranscriptRenderer.rate_limits mapping), which
+        arrive with every response, so they see this round's own spend at once;
+      - the account's spend journal, re-read at most every CLAUDE_CREDIT_STOP_POLL_S, which sees what
+        sibling workers on the account (and review rounds, which journal each call) have spent.
+
+    A reading whose window has already reset says nothing about the current window and is ignored. The
+    weekly window counts only where the pacer gates on the overall weekly: not for a worker with a
+    model-scoped weekly cap (EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE), whose budget the overall figure does
+    not describe, nor with EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP."""
+
+    def __init__(self, home: Path | None):
+        self.enabled = home is not None and not _credits_allowed() and account_spends_credits(home)
+        self._journal = claude_spend_journal(home) if self.enabled else None
+        scoped = _claude_weekly_scope() is not None or _claude_no_weekly_cap()
+        self.windows: tuple[str, ...] = ("session",) if scoped else ("session", "weekly")
+        self._next_poll = 0.0
+        self._journal_hit: str | None = None
+
+    @staticmethod
+    def _over(window: str, used_pct: float, resets: float, now: float) -> str | None:
+        if resets <= now or used_pct < CLAUDE_CREDIT_STOP_PCT:
+            return None
+        return f"{window} at {used_pct:.0f}%"
+
+    def reason(self, live: dict | None = None, now: float | None = None) -> str | None:
+        """Why the round must stop now, or None to let it run."""
+        if not self.enabled:
+            return None
+        now = time.time() if now is None else now
+        hits: list[str] = []
+        for window in (_JOURNAL_WINDOW[w] for w in self.windows):
+            rec = (live or {}).get(window)
+            if not isinstance(rec, dict):
+                continue
+            used, resets = rec.get("utilization"), rec.get("resetsAt")
+            if _finite_num(used) and _finite_num(resets) and 0 <= used <= 1.5:
+                hit = self._over(window, used * 100, float(resets), now)
+                if hit:
+                    hits.append(hit)
+        if not hits and now >= self._next_poll:
+            self._next_poll = now + CLAUDE_CREDIT_STOP_POLL_S
+            self._journal_hit = self._journal_reason(now)
+        if not hits and self._journal_hit:
+            hits.append(self._journal_hit)
+        if not hits:
+            return None
+        return (
+            f"usage credits are enabled on this account and {', '.join(hits)} is at or above "
+            f"{CLAUDE_CREDIT_STOP_PCT:.0f}% (EPSILONERIDANI_CLAUDE_CREDIT_STOP_PCT); stopping the round "
+            f"so it does not run on into credits"
+        )
+
+    def _journal_reason(self, now: float) -> str | None:
+        """The journal's newest reading per window (any age: usage only rises inside a window, so an old
+        reading over the line is still over it until the window resets)."""
+        if self._journal is None:
+            return None
+        newest = _journal_newest(self._journal, now, self.windows)
+        hits = [
+            h for w, (_s, used, resets) in newest.items() if (h := self._over(_JOURNAL_WINDOW[w], used, resets, now))
+        ]
+        return ", ".join(hits) or None
 
 
 def gemini_dir(home: Path) -> Path:
@@ -2285,11 +2401,51 @@ class Quota:
     ) -> tuple[Provider, list[Reading] | None]:
         """One read of the account's usage: the usage endpoint (see _claude_endpoint_pass), or, when that
         cannot vouch for anything right now, a fresh reading from the spend journal."""
+        self._claude_reading = None
         prov, readings = self._claude_endpoint_pass(fp, tok, refresh=refresh)
-        if prov.available or prov.bootstrap_eligible or not _endpoint_unreadable(prov):
+        if prov.available or prov.bootstrap_eligible:
+            # A permissive verdict stands only if nothing newer contradicts it. The endpoint's reading may
+            # be served from the cache for up to QUOTA_TTL, while every run journals what its rate-limit
+            # headers said as it ends; on 2026-12-23 a worker launched on a 26-minute-old cached 80%
+            # while the journal had read 100% for six minutes, and the round ran on into credits. Usage
+            # only rises inside a window, so the newer reading is the better one.
+            newer = self._claude_newer_journal_pass()
+            if newer is not None:
+                return newer
+            return prov, readings
+        if not _endpoint_unreadable(prov):
             return prov, readings
         journal = self._claude_journal_pass(fp)
         return (prov, readings) if journal is None else journal
+
+    def _claude_newer_journal_pass(self) -> tuple[Provider, list[Reading]] | None:
+        """The endpoint reading the last pass was paced on, with every window the journal has read
+        SINCE replaced by the journal's figure; None when the journal knows nothing newer.
+
+        Compared per window: one window's journal reading may postdate the endpoint while the other's
+        does not. The merged payload is paced as of the endpoint reading's instant, the oldest of the
+        figures it holds, so it is never paced later than any of them. Same scope as the journal's
+        stand-in for the endpoint: not for a model-scoped weekly cap."""
+        cfg = getattr(self, "cfg", None)
+        reading = getattr(self, "_claude_reading", None)
+        if cfg is None or reading is None or _claude_weekly_scope() is not None:
+            return None
+        payload, at = reading
+        now = time.time()
+        newest = _journal_newest(claude_spend_journal(cfg.home), now, _journal_wanted())
+        newer = {
+            _FLAT_KEY[w]: (used, resets)
+            for w, (seen, used, resets) in newest.items()
+            if seen > at and now - seen <= CLAUDE_STALE_GATE_S and resets > now
+        }
+        if not newer:
+            return None
+        prov, readings = self._from_cached_claude((_journal_payload(payload, newer), at))
+        log(
+            f"claude quota: the spend journal is newer than the usage reading from {int((now - at) // 60)} "
+            f"min ago; pacing on its " + ", ".join(f"{key} {used:.0f}%" for key, (used, _r) in newer.items())
+        )
+        return prov, readings
 
     def _claude_journal_pass(self, fp: str | None) -> tuple[Provider, list[Reading]] | None:
         """The verdict on the spend journal's newest reading (see _journal_windows), or None when there
@@ -2444,6 +2600,7 @@ class Quota:
                 self._shared_usage_record(fp, fetched_at=observed_at, payload=payload, valid_until=valid_until)
         notes, bootstrap_recorded = self._idle_notes(readings)
         prov = self._claude_provider(readings, notes, bootstrap_recorded=bootstrap_recorded, now=observed_at)
+        self._claude_reading = (payload, observed_at)  # what the verdict was paced on (see _claude_newer_journal_pass)
         return self._credit_guard(prov, payload), readings
 
     @staticmethod
@@ -2483,6 +2640,7 @@ class Quota:
         an endpoint blip should not stop a fleet — and it is bounded by the TTL and by the loop forcing a
         read every cycle. The rule here is narrower and absolute: time alone never buys permission."""
         payload, at = cached
+        self._claude_reading = (payload, at)  # what the verdict was paced on (see _claude_newer_journal_pass)
         readings = _claude_readings(payload, at)
         notes, bootstrap_recorded = self._idle_notes(readings)
         prov = self._credit_guard(
