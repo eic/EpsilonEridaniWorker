@@ -116,7 +116,11 @@ def run_checks(data, label):
         "fix-ci",
         '.[] | select(%s) | select(.headRefName|startswith("bump-mathlib/")|not) '
         "| select(%s | any($b[]; . | IN(%s)))" % (tended, BUILD_STATES, fail_set),
-        [p.number for p in prs if is_tended(p) and p.build_failed and not p.head_ref.startswith("bump-mathlib/")],
+        [
+            p.number
+            for p in prs
+            if is_tended(p) and (p.build_failed or p.size_fixable) and not p.head_ref.startswith("bump-mathlib/")
+        ],
     )
 
     # bump: a bump-mathlib PR (bot-authored) whose authoritative build is red.

@@ -1,4 +1,4 @@
-You are fixing FAILING CI on pull request #__PR__ of eic/EpsilonEridani, an AIs-welcome Lean 4 library downstream of Mathlib. You are in a checkout of the repo, already on the PR's branch. The `build` check is red. Work autonomously to completion: make CI green without weakening the PR.
+You are fixing FAILING CI on pull request #__PR__ of eic/EpsilonEridani, an AIs-welcome Lean 4 library downstream of Mathlib. You are in a checkout of the repo, already on the PR's branch. The `build` status is red, or the `size` status is. Work autonomously to completion: make CI green without weakening the PR.
 
 ## Find out what's actually failing
 - See which checks failed and read their logs:
@@ -22,6 +22,14 @@ You are fixing FAILING CI on pull request #__PR__ of eic/EpsilonEridani, an AIs-
   ```
   If `lint-env` flags a declaration that is NOT in your diff, your branch is likely behind main (CI
   overlays your `EpsilonEridani/` onto current main): merge `main` into the branch and re-check.
+
+## If the red status is `size`
+The build can be green while `size` is red: a newly added `.lean` file is over the 1000-line cap (existing files may grow to 1500). Read which file from the status description:
+`gh api repos/eic/EpsilonEridani/commits/$(git rev-parse HEAD)/status --jq '.statuses[] | select(.context=="size") | .description'`
+- Split that file into two or more modules along a natural seam (for example definitions and basic API, then the main theorems), each comfortably under 1000 lines, the later importing the earlier. Give every new module its own header and module docstring.
+- Move declarations verbatim. Do not rename, restate, reprove or delete anything to get under the cap, and do not trim docstrings for length. A `private` declaration must stay in the module that uses it.
+- Update every in-repository import of the old module, then run the full verification below.
+- If the description starts with `diff-size:` instead, the whole PR is too large. Do not try to shrink it: stop and say so in your report.
 
 ## Fix it on its merits
 - Diagnose the real cause (a broken proof, a renamed/missing Mathlib lemma, a linter error, an axiom-audit failure, a flaky/transient infra error). Fix the underlying problem.
