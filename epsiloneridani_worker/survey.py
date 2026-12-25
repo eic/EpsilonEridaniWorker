@@ -179,6 +179,28 @@ class PRInfo:
         )
 
 
+def fix_ci_reason(p: PRInfo) -> str | None:
+    """Why fix-ci should take this tended PR, or None when it should not. A pure function.
+
+    - A red `size` that is not an over-long new file (an over-large diff, or one whose description
+      cannot be read) is never fix-ci's, red build or not: pr-build does not build such a head at all
+      and reports `build` red for that reason, so there is nothing to repair until the author splits
+      the PR, and an attempt would only spend the CI budgets.
+    - A red build is fix-ci's, except on a bump or lint-repair branch, whose own stage adapts it.
+    - A green build with an over-long new file is fix-ci's on EVERY branch, bump and lint-repair
+      included: splitting a file into modules is a mechanical repair, the dedicated stages act only on
+      a red build, and review skips a red `size`, so no other stage would ever own it.
+    """
+    if p.size_failed and not p.size_fixable:
+        return None
+    if p.build_failed:
+        dedicated = p.head_ref.startswith((BUMP_HEAD_PREFIX, LINT_REPAIR_HEAD_PREFIX))
+        return None if dedicated else "build failed at head"
+    if p.size_fixable:
+        return f"size check failed: {p.size_reason}"
+    return None
+
+
 @dataclass
 class Candidate:
     pr: int
@@ -791,16 +813,13 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
     #    the bump stage's job (its adaptation prompt knows mathlib moved), and a red lint-repair PR is
     #    the lint-repair stage's, so fix-ci defers those; it picks up only other red PRs (ours, or
     #    any other bot-authored one).
-    #    A red `size` status for an over-long NEW FILE is fix-ci's too: splitting a file into modules
-    #    is a mechanical repair of the same kind, and no other stage sees it (the build is green and
-    #    the reviews may all approve). An over-large DIFF is not: splitting a PR is an authoring
-    #    decision, so that one waits for its author.
+    #    A size-only failure (green build, over-long new file) is fix-ci's as well, whatever the
+    #    branch: see fix_ci_reason.
     for p in tended:
-        if not (p.build_failed or p.size_fixable) or p.head_ref.startswith((BUMP_HEAD_PREFIX, LINT_REPAIR_HEAD_PREFIX)):
+        reason = fix_ci_reason(p)
+        if reason is None:
             continue
-        c = Candidate(
-            p.number, p.head_oid, "build failed at head" if p.build_failed else f"size check failed: {p.size_reason}"
-        )
+        c = Candidate(p.number, p.head_oid, reason)
         per_head = counters.read(f"ci-{p.number}-{p.head_oid[:12]}")
         per_pr = counters.read(f"ci-pr-{p.number}")
         c.attempts, c.budget = per_head, MAX_CI_ATTEMPTS
