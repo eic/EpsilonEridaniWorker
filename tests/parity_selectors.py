@@ -110,13 +110,22 @@ def run_checks(data, label):
         [p.number for p in prs if not p.is_draft and is_tended(p) and p.mergeable == "CONFLICTING"],
     )
 
-    # fix-ci: tended, authoritative build signal FAILED-ish, but NOT a bump PR (those go to bump).
+    # fix-ci (survey.fix_ci_reason): tended, and either the authoritative build signal is FAILED-ish
+    # off the dedicated bump / lint-repair branches (those go to their own stages), or the build is not
+    # red and the `size` status is red for an over-long new file (any branch). A red `size` of any
+    # other kind (an over-large diff) is never fix-ci's, red build or not.
     fail_set = '"FAILURE","ERROR","TIMED_OUT","CANCELLED","STARTUP_FAILURE","ACTION_REQUIRED"'
     check(
         "fix-ci",
-        '.[] | select(%s) | select(.headRefName|startswith("bump-mathlib/")|not) '
-        "| select(%s | any($b[]; . | IN(%s)))" % (tended, BUILD_STATES, fail_set),
-        [p.number for p in prs if is_tended(p) and p.build_failed and not p.head_ref.startswith("bump-mathlib/")],
+        ".[] | select(%s) | %s"
+        '| ([.statusCheckRollup[]? | select(.context=="size" and (.state | IN(%s))) | .description // ""]) as $s '
+        "| any($b[]; . | IN(%s)) as $red "
+        '| ((($s[0]) // "") | startswith("new-file-length:")) as $fixable '
+        '| (.headRefName | (startswith("bump-mathlib/") or startswith("lint-repair/"))) as $dedicated '
+        "| select((($s | length) > 0 and ($fixable | not)) | not) "
+        "| select(($red and ($dedicated | not)) or (($red | not) and $fixable))"
+        % (tended, BUILD_STATES, fail_set, fail_set),
+        [p.number for p in prs if is_tended(p) and tc.fix_ci_reason(p) is not None],
     )
 
     # bump: a bump-mathlib PR (bot-authored) whose authoritative build is red.

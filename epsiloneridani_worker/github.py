@@ -405,7 +405,7 @@ _OPEN_PRS_QUERY = """query($owner:String!,$repo:String!,$n:Int!,$cursor:String){
         headRepositoryOwner{login} headRepository{name}
         author{login __typename}
         labels(first:50){totalCount nodes{name}}
-        commits(last:1){nodes{commit{status{contexts{context state createdAt}}}}}
+        commits(last:1){nodes{commit{status{contexts{context state description createdAt}}}}}
       }
     }
   }
@@ -435,7 +435,12 @@ def _pr_json_from_graphql(node: dict) -> dict:
         "author": {"login": f"app/{login}" if is_bot and login else login, "is_bot": is_bot},
         "labels": list((node.get("labels") or {}).get("nodes") or []),
         "statusCheckRollup": [
-            {"context": c.get("context"), "state": c.get("state"), "startedAt": c.get("createdAt")}
+            {
+                "context": c.get("context"),
+                "state": c.get("state"),
+                "description": c.get("description"),
+                "startedAt": c.get("createdAt"),
+            }
             for c in (status.get("contexts") or [])
         ],
     }

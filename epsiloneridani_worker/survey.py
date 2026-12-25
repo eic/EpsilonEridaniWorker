@@ -80,6 +80,9 @@ class Counters:
 # ============================================================================
 
 BUILD_FAIL = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+# How EpsilonEridani's pr-build.yml begins the description of a red `size` status when a newly added .lean
+# file is over the 1000-line cap (the other case begins `diff-size:`).
+SIZE_NEW_FILE_PREFIX = "new-file-length:"
 
 TARGET_MARKER_RE = re.compile(r"<!--epsiloneridani-target:v1 (\{[^}]*\})-->")
 
@@ -120,10 +123,21 @@ class PRInfo:
     # with the head's new status. None when no `build` status carries a readable timestamp. Read off
     # the rollup we already fetch, so it costs no extra GitHub call.
     build_status_at: int | None = None
+    # The `size` commit status (pr-build posts it before building): red when the diff or a newly added
+    # file is over the size limits. Such a head can never merge, however green its build and reviews,
+    # and until it is split a review of it is wasted. `size_reason` is the status description, whose
+    # leading token (`new-file-length:` / `diff-size:`) is a contract with pr-build.yml.
+    size_failed: bool = False
+    size_reason: str = ""
     # GitHub's own clock on the PR, carried so ReviewState can tell whether anything about it has
     # changed since it last read its comments (see ReviewState.observe). Free in the query we already
     # make; "" when unknown, which reads as "cannot tell" and falls back to the plain TTL.
     updated_at: str = ""
+
+    @property
+    def size_fixable(self) -> bool:
+        """A red `size` status an agent can repair in place: a newly added file over the line cap."""
+        return self.size_failed and self.size_reason.startswith(SIZE_NEW_FILE_PREFIX)
 
     @staticmethod
     def from_json(d: dict) -> PRInfo:
@@ -142,6 +156,7 @@ class PRInfo:
         # `gh` normalizes a StatusContext's createdAt to `startedAt`, so this is when the build status
         # was posted. With several `build` contexts the LATEST is when the head became fully green.
         posted = [_parse_iso8601(c.get("startedAt")) for c in rollup if c.get("context") == "build"]
+        size_red = [c for c in rollup if c.get("context") == "size" and c.get("state") in BUILD_FAIL]
         return PRInfo(
             number=d["number"],
             title=d.get("title", ""),
@@ -158,8 +173,32 @@ class PRInfo:
             build_failed=any(s in BUILD_FAIL for s in build_states),
             labels=tuple((lb.get("name") or "") for lb in (d.get("labels") or [])),
             build_status_at=max([t for t in posted if t is not None], default=None),
+            size_failed=bool(size_red),
+            size_reason=str(size_red[0].get("description") or "") if size_red else "",
             updated_at=str(d.get("updatedAt") or ""),
         )
+
+
+def fix_ci_reason(p: PRInfo) -> str | None:
+    """Why fix-ci should take this tended PR, or None when it should not. A pure function.
+
+    - A red `size` that is not an over-long new file (an over-large diff, or one whose description
+      cannot be read) is never fix-ci's, red build or not: pr-build does not build such a head at all
+      and reports `build` red for that reason, so there is nothing to repair until the author splits
+      the PR, and an attempt would only spend the CI budgets.
+    - A red build is fix-ci's, except on a bump or lint-repair branch, whose own stage adapts it.
+    - A green build with an over-long new file is fix-ci's on EVERY branch, bump and lint-repair
+      included: splitting a file into modules is a mechanical repair, the dedicated stages act only on
+      a red build, and review skips a red `size`, so no other stage would ever own it.
+    """
+    if p.size_failed and not p.size_fixable:
+        return None
+    if p.build_failed:
+        dedicated = p.head_ref.startswith((BUMP_HEAD_PREFIX, LINT_REPAIR_HEAD_PREFIX))
+        return None if dedicated else "build failed at head"
+    if p.size_fixable:
+        return f"size check failed: {p.size_reason}"
+    return None
 
 
 @dataclass
@@ -648,8 +687,8 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
     #    bounded by the contest caps). The only worker-side stop is the review-ERROR cap: a PR whose
     #    review keeps erroring without posting a verdict is escalated, not silently dropped.
     for p in nondraft:
-        if not p.build_success:
-            continue
+        if not p.build_success or p.size_failed:
+            continue  # an oversized head cannot merge as it stands: split first, review after
         if not deep:
             sv.reviewable.actionable.append(
                 Candidate(p.number, p.head_oid, "build-green, head not cleanly reviewed", ready_at=p.build_status_at)
@@ -774,10 +813,13 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
     #    the bump stage's job (its adaptation prompt knows mathlib moved), and a red lint-repair PR is
     #    the lint-repair stage's, so fix-ci defers those; it picks up only other red PRs (ours, or
     #    any other bot-authored one).
+    #    A size-only failure (green build, over-long new file) is fix-ci's as well, whatever the
+    #    branch: see fix_ci_reason.
     for p in tended:
-        if not p.build_failed or p.head_ref.startswith((BUMP_HEAD_PREFIX, LINT_REPAIR_HEAD_PREFIX)):
+        reason = fix_ci_reason(p)
+        if reason is None:
             continue
-        c = Candidate(p.number, p.head_oid, "build failed at head")
+        c = Candidate(p.number, p.head_oid, reason)
         per_head = counters.read(f"ci-{p.number}-{p.head_oid[:12]}")
         per_pr = counters.read(f"ci-pr-{p.number}")
         c.attempts, c.budget = per_head, MAX_CI_ATTEMPTS

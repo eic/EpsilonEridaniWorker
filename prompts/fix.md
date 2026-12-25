@@ -22,6 +22,7 @@ For each finding, judge whether it is actually correct:
   (A re-review reads these replies, so a well-evidenced contest can clear a wrong finding.)
 
 ## Rules of the repo (hard constraints)
+- Size limits, enforced by CI's `size` status: a file this PR newly adds may be at most 1000 lines (an existing file may grow to 1500) and the PR at most 2000 added lines. Fixes tend to grow files: check with `wc -l` before pushing, and if a new file would pass 1000 lines, split it into modules (moving declarations verbatim) rather than trimming content.
 - Code goes under `EpsilonEridani/`. Do NOT edit the root `EpsilonEridani.lean`: it is intentionally empty, and the lakefile's glob (`EpsilonEridani.*`) builds every module under `EpsilonEridani/`, so there is no need to touch it (if a reviewer claims your API is not reachable from the root, the glob already covers it). Do NOT touch `Scripts/`, `.github/`, the lakefile (`lakefile.toml`/`lakefile.lean`), or the Lake pins (`lake-manifest.json`/`lean-toolchain`) — the lakefile is human-owned, and forward Mathlib/toolchain bumps are a separate dedicated flow; keep this PR to `EpsilonEridani/`.
 - Everything under `namespace EpsilonEridani`.
 - **Never write to the roadmaps.** Do not open a PR or an issue in `eic/EpsilonEridaniRoadmaps`; creating or changing a roadmap needs human attention. If a finding means the PR's target is not on any roadmap, say so in your report and stop.

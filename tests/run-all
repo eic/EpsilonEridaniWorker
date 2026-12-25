@@ -124,6 +124,7 @@ RUN_STDLIB=(
   salvage_interrupted_round.py
   scoreboard_trust.py
   shared_build_caches.py
+  size_status.py
   source_argument.py
   spread_candidates.py
   ssl_cert_file.py
