@@ -476,7 +476,7 @@ BUILD_PREFIX_ENV = "EPSILONERIDANI_BUILD_PREFIX"
 
 
 def build_prompt_subs(bubble: bool = False) -> dict[str, str]:
-    """`__BUILD__` and `__BUILD_NOTE__` for the shipped prompts.
+    """`__BUILD__`, `__BUILD_NOTE__` and `__SEARCH_NOTE__` (see search_prompt_subs) for the shipped prompts.
 
     Both are empty without $EPSILONERIDANI_BUILD_PREFIX, so the rendered prompts are byte-identical
     to what they were before the prefix existed. With it, `__BUILD__` is the prefix plus one space,
@@ -485,7 +485,7 @@ def build_prompt_subs(bubble: bool = False) -> dict[str, str]:
     here, with the reason, rather than as an agent's baffling `unexpected EOF` mid-build."""
     raw = "" if bubble else os.environ.get(BUILD_PREFIX_ENV, "").strip()
     if not raw:
-        return {"BUILD": "", "BUILD_NOTE": ""}
+        return {"BUILD": "", "BUILD_NOTE": "", **search_prompt_subs(bubble)}
     try:
         words = shlex.split(raw)
     except ValueError as e:
@@ -499,7 +499,89 @@ def build_prompt_subs(bubble: bool = False) -> dict[str, str]:
         "`gh` on this host, without the prefix: the build machine may have no network. Still run every "
         "build in the foreground and wait for it to finish."
     )
-    return {"BUILD": prefix + " ", "BUILD_NOTE": note}
+    return {"BUILD": prefix + " ", "BUILD_NOTE": note, **search_prompt_subs(bubble)}
+
+
+# Opt-in, for testing: the absolute path of an MCP config file (`{"mcpServers": {NAME: {"command":
+# ..., "args": [...], "env": {...}}}}`) whose stdio servers give the authoring agent declaration
+# search, e.g. Loogle and LeanExplore. Claude and Codex host rounds start exactly those servers, and
+# the shipped authoring prompts gain one paragraph naming them. Unset, argv and prompts are
+# byte-identical to what they were before this existed. Host rounds only: a Bubble container has
+# neither the servers' programs nor their index files.
+SEARCH_MCP_ENV = "EPSILONERIDANI_SEARCH_MCP"
+_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+def search_mcp_servers() -> tuple[str, dict[str, dict]] | None:
+    """The MCP config file named by $EPSILONERIDANI_SEARCH_MCP and its servers, or None when unset.
+
+    Read on every call, so a worker picks up an edited file at its next round. Anything this cannot
+    use fails the round here, naming the variable: a server the agent CLI silently drops would make
+    a test arm indistinguishable from the arm without tools."""
+    raw = os.environ.get(SEARCH_MCP_ENV, "").strip()
+    if not raw:
+        return None
+
+    def bad(why: str) -> Die:
+        return Die(f"${SEARCH_MCP_ENV}: {why}: {raw!r}")
+
+    # Absolute: an isolated worker runs with its own HOME, and the agent's cwd is the checkout.
+    if not os.path.isabs(raw):
+        raise bad("must be an absolute path")
+    try:
+        servers = json.loads(Path(raw).read_text()).get("mcpServers")
+    except (OSError, ValueError, AttributeError) as e:
+        raise bad(f"cannot read an MCP config ({e})") from None
+    if not isinstance(servers, dict) or not servers:
+        raise bad('needs a non-empty "mcpServers" object')
+    for name, spec in servers.items():
+        if not _MCP_SERVER_NAME_RE.fullmatch(name):
+            raise bad(f"server name {name!r} must be letters, digits, `_` or `-`")
+        if not isinstance(spec, dict) or not isinstance(spec.get("command"), str) or not spec["command"]:
+            raise bad(f'server {name!r} needs a "command" string (only stdio servers are supported)')
+        args, env = spec.get("args", []), spec.get("env", {})
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise bad(f'server {name!r}: "args" must be a list of strings')
+        if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            raise bad(f'server {name!r}: "env" must map strings to strings')
+    return raw, servers
+
+
+def _codex_mcp_overrides(servers: dict[str, dict]) -> list[str]:
+    """`-c mcp_servers.…` pairs that define `servers` for one `codex exec`.
+
+    An isolated worker's CODEX_HOME holds only auth.json, so the servers cannot come from a
+    config.toml. A JSON string and a JSON list of strings are also valid TOML; `env` is written as
+    a TOML inline table."""
+    out: list[str] = []
+    for name, spec in servers.items():
+        out += ["-c", f"mcp_servers.{name}.command={json.dumps(spec['command'])}"]
+        if spec.get("args"):
+            out += ["-c", f"mcp_servers.{name}.args={json.dumps(spec['args'])}"]
+        if spec.get("env"):
+            table = ", ".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in spec["env"].items())
+            out += ["-c", f"mcp_servers.{name}.env={{ {table} }}"]
+    return out
+
+
+def search_prompt_subs(bubble: bool = False) -> dict[str, str]:
+    """`__SEARCH_NOTE__` for the shipped authoring prompts: empty unless $EPSILONERIDANI_SEARCH_MCP
+    is set and this is a host round. Worded as a condition, because only Claude and Codex rounds are
+    given the servers, and a server can fail to start."""
+    found = None if bubble else search_mcp_servers()
+    if not found:
+        return {"SEARCH_NOTE": ""}
+    names = ", ".join(f"`{name}`" for name in found[1])
+    return {
+        "SEARCH_NOTE": (
+            f" **Declaration search.** If your tools include MCP tools from the servers {names}, search "
+            "with them before you write a declaration and whenever you need an existing lemma: by type or "
+            "name pattern where a server offers that, by meaning in plain words where it offers that. Try "
+            "more than one phrasing. A hit is a lead, not a fact: the index can be of other revisions than "
+            "this checkout pins, so confirm the declaration with `grep` or `#check` before you rely on it, "
+            "and still `grep` when a search finds nothing."
+        )
+    }
 
 
 def prefetch_deps_cache(checkout: Path) -> None:
@@ -907,6 +989,8 @@ def host_agent_argv(prompt: str, profile: AuthoringProfile | str) -> tuple[list[
         if profile.effort:
             argv += ["-c", f'model_reasoning_effort="{profile.effort}"']
         argv += ["-c", 'model_reasoning_summary="detailed"', "-c", "show_raw_agent_reasoning=false"]
+        if search := search_mcp_servers():
+            argv += _codex_mcp_overrides(search[1])
         argv += ["--sandbox", "danger-full-access", "--skip-git-repo-check", prompt]
     elif profile.provider == "gemini":
         argv = ["agy", "--model", profile.model]
@@ -940,6 +1024,11 @@ def host_agent_argv(prompt: str, profile: AuthoringProfile | str) -> tuple[list[
         if profile.effort:
             argv += ["--effort", profile.effort]
         argv += ["--dangerously-skip-permissions"]
+        if search := search_mcp_servers():
+            # --strict-mcp-config: exactly these servers, so a test arm does not also carry whatever
+            # the operator's own Claude configuration defines. --mcp-config takes several values;
+            # the flag after it ends its list.
+            argv += ["--mcp-config", search[0], "--strict-mcp-config"]
     return argv, env
 
 

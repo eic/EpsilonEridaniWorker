@@ -20,7 +20,7 @@ FAIL_FAST=0
 # An operator's shell often exports worker settings (a ~/.bashrc that sets EPSILONERIDANI_AUTO_REFRESH
 # for their real workers). The tests set what each case needs; inherited values only make a local run
 # disagree with CI, as the quota tests did.
-unset EPSILONERIDANI_AUTO_REFRESH EPSILONERIDANI_QUOTA_IGNORE EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP \
+unset EPSILONERIDANI_SEARCH_MCP EPSILONERIDANI_AUTO_REFRESH EPSILONERIDANI_QUOTA_IGNORE EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP \
   EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE EPSILONERIDANI_AUTHORING_CLAUDE_MODEL \
   EPSILONERIDANI_CLAUDE_CONFIG_DIR EPSILONERIDANI_ROUND_TIMEOUT EPSILONERIDANI_MAX_OPEN_PRS \
   EPSILONERIDANI_GEMINI_NO_RENEW EPSILONERIDANI_PACE EPSILONERIDANI_LOCAL_CONTEXT \
@@ -117,6 +117,7 @@ RUN_STDLIB=(
   round_group_sweep.py
   build_efficiency.py
   build_prefix.py
+  search_mcp.py
   bump_triage.py
   fix_context.py
   rubric_bundle.py

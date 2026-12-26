@@ -41,7 +41,16 @@ WRAPPERS = ("git-safe-push", "gh-safe-pr-create", "gh-safe-issue-create", "claim
 # The keys each call site passes, so a prompt that grows a placeholder without a substitution fails
 # here rather than reaching an agent. Mirrors work_units._do_fixlike / do_roadmap.
 CALL_SITES = {
-    "fix.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE="", REVIEW_DIGEST="", LOCAL_REVIEW=""),
+    "fix.md": dict(
+        PR=123,
+        AGENT="Claude Code",
+        BIN="/bin",
+        BUILD="",
+        BUILD_NOTE="",
+        SEARCH_NOTE="",
+        REVIEW_DIGEST="",
+        LOCAL_REVIEW="",
+    ),
     "fix-ci.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "rebase.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "bump.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
@@ -60,6 +69,7 @@ CALL_SITES = {
         BIN="/bin",
         BUILD="",
         BUILD_NOTE="",
+        SEARCH_NOTE="",
     ),
     "redteam.md": dict(
         MODULE="EpsilonEridani.QFT.Some.Module",

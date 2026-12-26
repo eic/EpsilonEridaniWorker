@@ -77,7 +77,7 @@ def main():
 
     print("1) unset changes nothing")
     for p in prompts:
-        tmpl = p.read_text().replace("__BUILD__", "").replace("__BUILD_NOTE__", "")
+        tmpl = p.read_text().replace("__BUILD__", "").replace("__BUILD_NOTE__", "").replace("__SEARCH_NOTE__", "")
         want = re.sub(r"__([A-Z][A-Z_]*)__", lambda m: str(SUBS.get(m.group(1), m.group(0))), tmpl)
         check(f"{p.name} renders as before", render(p, None) == want)
         check(f"{p.name} blank prefix is unset", render(p, "   ") == want)
