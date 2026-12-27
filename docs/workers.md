@@ -453,7 +453,8 @@ a worker can also give it search tools over [MCP](https://modelcontextprotocol.i
   loaded). A Codex host round gets the same servers as `-c mcp_servers.…` overrides.
   `roadmap.md` and `fix.md` gain one paragraph that names the servers and tells the agent that
   a hit is a lead to confirm with `grep` or `#check`.
-- **What it does not do.** Kiro, Gemini, OpenRouter and local-model rounds get no servers.
+- **What it does not do.** Kiro, Gemini, OpenRouter and local-model rounds get no servers and
+  no paragraph, and do not read the variable, so a bad file cannot fail them.
   Bubble rounds get neither servers nor paragraph: the container has no server programs and
   no index. Reviews are not affected; the review engine has its own setting.
 - **The servers are yours to install.** The worker installs nothing. Use absolute paths for

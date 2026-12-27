@@ -475,17 +475,20 @@ def fill_prompt(path: Path, **subs) -> str:
 BUILD_PREFIX_ENV = "EPSILONERIDANI_BUILD_PREFIX"
 
 
-def build_prompt_subs(bubble: bool = False) -> dict[str, str]:
+def build_prompt_subs(bubble: bool = False, profile: AuthoringProfile | str | None = None) -> dict[str, str]:
     """`__BUILD__`, `__BUILD_NOTE__` and `__SEARCH_NOTE__` (see search_prompt_subs) for the shipped prompts.
+    `profile` is the round's authoring profile, as run_agent_host takes it; only the search note
+    depends on it.
 
     Both are empty without $EPSILONERIDANI_BUILD_PREFIX, so the rendered prompts are byte-identical
     to what they were before the prefix existed. With it, `__BUILD__` is the prefix plus one space,
     written in front of each compile-heavy command, and `__BUILD_NOTE__` tells the agent the rule for
     the commands it composes itself. A prefix that is not a valid shell word list fails the round
     here, with the reason, rather than as an agent's baffling `unexpected EOF` mid-build."""
+    provider = None if profile is None else _authoring_profile(profile).provider
     raw = "" if bubble else os.environ.get(BUILD_PREFIX_ENV, "").strip()
     if not raw:
-        return {"BUILD": "", "BUILD_NOTE": "", **search_prompt_subs(bubble)}
+        return {"BUILD": "", "BUILD_NOTE": "", **search_prompt_subs(bubble, provider)}
     try:
         words = shlex.split(raw)
     except ValueError as e:
@@ -499,7 +502,7 @@ def build_prompt_subs(bubble: bool = False) -> dict[str, str]:
         "`gh` on this host, without the prefix: the build machine may have no network. Still run every "
         "build in the foreground and wait for it to finish."
     )
-    return {"BUILD": prefix + " ", "BUILD_NOTE": note, **search_prompt_subs(bubble)}
+    return {"BUILD": prefix + " ", "BUILD_NOTE": note, **search_prompt_subs(bubble, provider)}
 
 
 # Opt-in, for testing: the absolute path of an MCP config file (`{"mcpServers": {NAME: {"command":
@@ -547,28 +550,42 @@ def search_mcp_servers() -> tuple[str, dict[str, dict]] | None:
     return raw, servers
 
 
+def _toml_str(value: str) -> str:
+    """`value` as a TOML basic string. JSON's escapes are TOML's, with two exceptions: JSON's
+    default `\\uXXXX` pairs for characters beyond U+FFFF are surrogates, which TOML rejects, so
+    those characters are written as themselves; and TOML wants DEL escaped, which JSON does not do."""
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def _codex_mcp_overrides(servers: dict[str, dict]) -> list[str]:
     """`-c mcp_servers.…` pairs that define `servers` for one `codex exec`.
 
     An isolated worker's CODEX_HOME holds only auth.json, so the servers cannot come from a
-    config.toml. A JSON string and a JSON list of strings are also valid TOML; `env` is written as
+    config.toml. Strings are TOML basic strings (_toml_str), `args` a TOML array of them and `env`
     a TOML inline table."""
     out: list[str] = []
     for name, spec in servers.items():
-        out += ["-c", f"mcp_servers.{name}.command={json.dumps(spec['command'])}"]
+        out += ["-c", f"mcp_servers.{name}.command={_toml_str(spec['command'])}"]
         if spec.get("args"):
-            out += ["-c", f"mcp_servers.{name}.args={json.dumps(spec['args'])}"]
+            out += ["-c", f"mcp_servers.{name}.args=[{', '.join(map(_toml_str, spec['args']))}]"]
         if spec.get("env"):
-            table = ", ".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in spec["env"].items())
+            table = ", ".join(f"{_toml_str(k)} = {_toml_str(v)}" for k, v in spec["env"].items())
             out += ["-c", f"mcp_servers.{name}.env={{ {table} }}"]
     return out
 
 
-def search_prompt_subs(bubble: bool = False) -> dict[str, str]:
+# The providers whose host rounds are given the servers (see host_agent_cmd).
+SEARCH_MCP_PROVIDERS = frozenset({"claude", "codex"})
+
+
+def search_prompt_subs(bubble: bool = False, provider: str | None = None) -> dict[str, str]:
     """`__SEARCH_NOTE__` for the shipped authoring prompts: empty unless $EPSILONERIDANI_SEARCH_MCP
-    is set and this is a host round. Worded as a condition, because only Claude and Codex rounds are
-    given the servers, and a server can fail to start."""
-    found = None if bubble else search_mcp_servers()
+    is set and this is a host round of a provider that is given the servers. For any other provider
+    the variable is not read at all, so a missing or malformed file cannot fail its round. With no
+    `provider` the note is produced as for Claude. Worded as a condition, because a server can
+    fail to start."""
+    skip = bubble or (provider is not None and provider not in SEARCH_MCP_PROVIDERS)
+    found = None if skip else search_mcp_servers()
     if not found:
         return {"SEARCH_NOTE": ""}
     names = ", ".join(f"`{name}`" for name in found[1])

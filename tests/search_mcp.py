@@ -198,6 +198,52 @@ def main():
     setenv(config)
     check("kiro argv is unchanged", argv("kiro") == kiro_off)
 
+    print("7) other providers keep their prompts, and never read the variable")
+    for provider in ("kiro", "gemini", "local"):
+        setenv(config)
+        # "local" as a profile name needs an endpoint file to resolve, so it is given as a provider.
+        subs = agents.search_prompt_subs if provider == "local" else agents.build_prompt_subs
+        note = (subs(provider=provider) if provider == "local" else subs(profile=provider))["SEARCH_NOTE"]
+        check(f"{provider} prompt has no note", note == "", note)
+        setenv(tmp / "missing.json")
+        try:
+            check(
+                f"{provider} round survives a missing file",
+                agents.search_prompt_subs(provider=provider) == {"SEARCH_NOTE": ""},
+            )
+        except tc.config.Die as e:
+            check(f"{provider} round survives a missing file", False, str(e))
+    setenv(config)
+    for provider in ("claude", "codex"):
+        check(
+            f"{provider} prompt has the note", "`loogle`" in agents.build_prompt_subs(profile=provider)["SEARCH_NOTE"]
+        )
+    src = (HERE.parent / "epsiloneridani_worker" / "work_units.py").read_text()
+    check(
+        "every host prompt is rendered for its provider",
+        src.count("**build_prompt_subs(") - src.count("**build_prompt_subs(bubble=True)")
+        == src.count("build_prompt_subs(bubble, _effective_authoring_profile(opts)),")
+        + src.count("build_prompt_subs(profile=_effective_authoring_profile(opts)),"),
+    )
+
+    print("8) codex overrides stay valid TOML for any string")
+    odd = {
+        "command": '/opt/\U0001d49c/se"arch',
+        "args": ["a\\b\n\t", "\x7f\x01\u00e9"],
+        "env": {"K\U0001f600": "v\x7f"},
+    }
+    pairs = agents._codex_mcp_overrides({"odd": odd})[1::2]
+    try:
+        import tomllib
+
+        got = {}
+        for pair in pairs:
+            got.update(tomllib.loads(pair)["mcp_servers"]["odd"])
+        check("non-BMP, control and quote characters round-trip", got == odd, repr(got))
+    except Exception as e:  # noqa: BLE001 - any parse failure is the finding
+        check("non-BMP, control and quote characters round-trip", False, repr(e))
+    check("no surrogate escapes are written", "\\ud835" not in "".join(pairs).lower())
+
     setenv(None)
     print(f"\n{'PASS' if not fails else 'FAIL'}: {fails} failure(s)")
     return 1 if fails else 0
