@@ -465,6 +465,12 @@ a worker can also give it search tools over [MCP](https://modelcontextprotocol.i
   those services index, not this checkout's pins. Each has a local mode: `--loogle-local`
   for lean-lsp-mcp, and a downloaded or self-built index for LeanExplore
   (`--backend local`).
+- **Loogle at this checkout's pins, with no network.** EpsilonEridani publishes a Loogle
+  index of its pinned Mathlib with its Lake cache. In an EpsilonEridani checkout that has
+  Mathlib's oleans, `bash scripts/loogle-setup.sh . > /abs/path/loogle-mcp.json` builds
+  Loogle, fetches the index and prints a config for this variable; the tool is then
+  `mcp__loogle__loogle`. Run it again after a toolchain or Mathlib bump. See "Using the
+  index" in that repository's `docs/cache-infrastructure.md`.
 - **Test it on some workers only.** Put the variable in `[workers.env]` for the workers of
   one arm, as for any other A/B of a setting.
 - **Measure it.** Each call is a line in the round's agent log:
