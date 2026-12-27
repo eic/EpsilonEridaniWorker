@@ -1231,7 +1231,7 @@ def _do_fixlike(
         PR=pr,
         AGENT=opts.agent_name,
         BIN=wrapper_bin(bubble),
-        **build_prompt_subs(bubble),
+        **build_prompt_subs(bubble, _effective_authoring_profile(opts)),
         **extra,
     )
     if bubble:
@@ -1785,7 +1785,7 @@ def do_roadmap(w, sv, c, opts, bubble) -> int:
         RUBRICS=(str(bundle) if bundle is not None else f"{refs / 'review' / 'rubrics'} (read every .md file in it)"),
         SOURCE_GUIDANCE=source_guidance,
         BIN=wrapper_bin(),
-        **build_prompt_subs(),
+        **build_prompt_subs(profile=_effective_authoring_profile(opts)),
     )
     prefetch_build_caches(w.cfg.checkout)
     return run_agent_host(w.cfg.checkout, prompt, _effective_authoring_profile(opts), w.cfg.logdir)
@@ -1869,7 +1869,7 @@ def do_redteam(w, sv, c, opts, bubble) -> int | None:
         AGENT=opts.agent_name,
         ROADMAP_DIR=roadmap_dir,
         BIN=wrapper_bin(bubble=bubble),
-        **build_prompt_subs(bubble),
+        **build_prompt_subs(bubble, _effective_authoring_profile(opts)),
     )
     ledger.start()  # charged up front, as bump and lint-repair are: a round that dies spent the quota
     if bubble:

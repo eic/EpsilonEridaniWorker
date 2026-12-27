@@ -115,6 +115,7 @@ def main():
         LOCAL_REVIEW=step,
         BUILD="",
         BUILD_NOTE="",
+        SEARCH_NOTE="",
     )
     check("fix.md carries the digest", "new correctness finding" in out)
     check("fix.md carries the step before Submit", out.index("review-local") < out.index("## Submit"))

@@ -427,6 +427,60 @@ the previous behaviour of sharing your own `CLAUDE.md`, settings, and skills,
 including on a worker already seeded the clean way; a `settings.json` you have
 edited is kept rather than replaced.
 
+## Declaration search (opt-in)
+
+An authoring agent finds existing declarations with `grep` over `.lake/packages`. As a test,
+a worker can also give it search tools over [MCP](https://modelcontextprotocol.io): set
+`EPSILONERIDANI_SEARCH_MCP` to the absolute path of an MCP config file. Unset, nothing changes.
+
+```json
+{
+  "mcpServers": {
+    "loogle": {
+      "command": "/opt/search/bin/lean-lsp-mcp",
+      "args": ["--disable-tools", "lean_build,lean_code_actions,lean_completions,lean_declaration_file,lean_diagnostic_messages,lean_file_outline,lean_get_widget_source,lean_get_widgets,lean_goal,lean_hammer_premise,lean_hover_info,lean_leanfinder,lean_leansearch,lean_local_search,lean_minimal_hypotheses,lean_multi_attempt,lean_profile_proof,lean_references,lean_run_code,lean_term_goal,lean_verify"]
+    },
+    "leanexplore": {
+      "command": "/opt/search/bin/lean-explore",
+      "args": ["mcp", "serve", "--backend", "api"]
+    }
+  }
+}
+```
+
+- **What it does.** A Claude host round starts exactly the servers in the file
+  (`--mcp-config FILE --strict-mcp-config`, so your own Claude MCP servers are not also
+  loaded). A Codex host round gets the same servers as `-c mcp_servers.…` overrides.
+  `roadmap.md` and `fix.md` gain one paragraph that names the servers and tells the agent that
+  a hit is a lead to confirm with `grep` or `#check`.
+- **What it does not do.** Kiro, Gemini, OpenRouter and local-model rounds get no servers and
+  no paragraph, and do not read the variable, so a bad file cannot fail them.
+  Bubble rounds get neither servers nor paragraph: the container has no server programs and
+  no index. Reviews are not affected; the review engine has its own setting.
+- **The servers are yours to install.** The worker installs nothing. Use absolute paths for
+  commands and data: an isolated worker runs with its own `HOME`. The example above uses
+  [lean-lsp-mcp](https://github.com/oOo0oOo/lean-lsp-mcp) with every tool but `lean_loogle`
+  disabled (type and name patterns), and
+  [LeanExplore](https://github.com/lean-explore/lean-explore) (search by meaning). Both
+  examples query public services, so they need network access and index whatever revisions
+  those services index, not this checkout's pins. Each has a local mode: `--loogle-local`
+  for lean-lsp-mcp, and a downloaded or self-built index for LeanExplore
+  (`--backend local`).
+- **Loogle at this checkout's pins, with no network.** EpsilonEridani publishes a Loogle
+  index of its pinned Mathlib with its Lake cache. In an EpsilonEridani checkout that has
+  Mathlib's oleans, `bash scripts/loogle-setup.sh . > /abs/path/loogle-mcp.json` builds
+  Loogle, fetches the index and prints a config for this variable; the tool is then
+  `mcp__loogle__loogle`. Run it again after a toolchain or Mathlib bump. See "Using the
+  index" in that repository's `docs/cache-infrastructure.md`.
+- **Test it on some workers only.** Put the variable in `[workers.env]` for the workers of
+  one arm, as for any other A/B of a setting.
+- **Measure it.** Each call is a line in the round's agent log:
+  `grep -c '^\[tool mcp' logs/<worker id>/agent-*.log` counts them for Claude
+  (`[tool mcp__loogle__lean_loogle]`) and Codex (`[tool mcp loogle/lean_loogle]`).
+- **A wrong file stops the round.** A relative path, a missing or unparsable file, no
+  servers, or a server without a `command` fails with the variable named, so an arm that
+  was meant to have tools cannot silently run without them.
+
 ## One Claude login per worker
 
 By default every Claude worker draws its tokens from the operator's `~/.claude`,
