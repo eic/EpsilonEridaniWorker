@@ -15,7 +15,7 @@ If the branch already includes current `main` and no concrete repair is needed, 
 
 ## Rules of the repo (hard constraints)
 - Code goes under `EpsilonEridani/`. Do NOT hand-edit the root `EpsilonEridani.lean` — it stays intentionally empty (see above). Do NOT touch `Scripts/`, `.github/`, the lakefile (`lakefile.toml`/`lakefile.lean`), or the Lake pins (`lake-manifest.json`/`lean-toolchain`) — the lakefile is human-owned, and forward Mathlib/toolchain bumps are a separate dedicated flow; keep this PR to `EpsilonEridani/`.
-- Everything under `namespace EpsilonEridani`.
+- Declarations go under `namespace EpsilonEridani`, with one exception: generic API whose first explicit argument is an upstream (Mathlib/Physlib) type goes in that type's root namespace (e.g. `Matrix`, `LinearMap`, not nested inside `EpsilonEridani`) so dot notation works, as `AGENTS.md` and the naming rubric require.
 - **Never write to the roadmaps.** Do not open a PR or an issue in `eic/EpsilonEridaniRoadmaps`; creating or changing a roadmap needs human attention. If your work needs one, say so in your report and stop.
 - Must end green AND axiom-clean: no `sorry`, no `native_decide`, no new axioms (allowlist: `propext`, `Classical.choice`, `Quot.sound`), no `maxHeartbeats` overrides, and never silence a linter.
 
